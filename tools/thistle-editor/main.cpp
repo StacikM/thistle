@@ -411,10 +411,11 @@ int main(int argc, char** argv) {
     };
 
     std::vector<std::string> model_files = scan("assets", {".glb", ".gltf", ".obj"});
-    std::vector<std::string> scene_files, vox_files, image_files;
+    std::vector<std::string> scene_files, vox_files, image_files, prefab_files;
     auto rescan = [&] {
         model_files = scan("assets", {".glb", ".gltf", ".obj"});
         vox_files = scan("assets", {".vox"});
+        prefab_files = scan("assets", {".prefab.json"});
         image_files = scan("assets", {".png", ".jpg", ".jpeg"});
         // Scenes live in assets/ so they ship with the game (only assets/ is
         // bundled). Also any lying right in the project folder, but not deeper:
@@ -587,7 +588,7 @@ int main(int argc, char** argv) {
         lb = scene.local_bounds(index);
         const float lift = e.kind == SceneEntity::Kind::PointLight || e.kind == SceneEntity::Kind::SpotLight ? 3.0f
                            : lb.valid() ? -lb.min.y * e.transform.scale.y : 0.0f;
-        scene.entities.back().transform.position = at + vec3{0, lift, 0};
+        scene.entities[static_cast<size_t>(index)].transform.position = at + vec3{0, lift, 0};
         selection = {index};
     };
     auto add_kind = [&](SceneEntity::Kind k) {
@@ -621,7 +622,7 @@ int main(int argc, char** argv) {
         add_entity(e);
     };
 
-    enum class Popup { None, Open, Add, AddModel, AddVox, SaveAs, Import, Context, ChangeModel, Atlas, Confirm } popup = Popup::None;
+    enum class Popup { None, Open, Add, AddModel, AddVox, AddPrefab, SaveAs, Import, Context, ChangeModel, Atlas, Confirm } popup = Popup::None;
     vec2 popup_at{};
     int context_entity = -1;
     // New/Open with unsaved changes asks first: they clear the undo history,
@@ -786,6 +787,64 @@ int main(int argc, char** argv) {
         scene.remove(selection); // all at once: removing one shifts the indices after it
         selection.clear();
     };
+    auto make_prefab = [&] {
+        std::vector<int> roots;
+        for (int r : selection_roots()) {
+            if (!scene.entities[static_cast<size_t>(r)].from_prefab) roots.push_back(r);
+        }
+        if (roots.empty()) return say("select something to make a prefab from");
+        std::string base;
+        for (char c : scene.entities[static_cast<size_t>(roots[0])].name) base += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
+        if (base.empty()) base = "prefab";
+        std::error_code ec;
+        fs::create_directories(fs::path("assets") / "prefabs", ec);
+        fs::path file;
+        for (int n = 1; n < 1000; ++n) {
+            file = fs::path("assets") / "prefabs" / (base + (n == 1 ? "" : "_" + std::to_string(n)) + ".prefab.json");
+            if (!fs::exists(file, ec)) break;
+        }
+        const Transform origin = scene.world_transform(roots[0]);
+        Scene3D prefab;
+        std::vector<int> map(scene.entities.size(), -1);
+        std::function<void(int, int)> copy = [&](int src, int parent) {
+            SceneEntity e = scene.entities[static_cast<size_t>(src)];
+            if (e.voxels) e.voxels = std::make_shared<VoxelWorld>(e.voxels->copy());
+            e.parent = parent;
+            if (parent < 0) { // placed relative to the first thing selected, so the instance's own position is where that stood
+                const Transform w = scene.world_transform(src);
+                e.transform = Transform{w.position - origin.position, w.rotation, w.scale};
+            }
+            const int dst = prefab.add(e);
+            map[static_cast<size_t>(src)] = dst;
+            for (int c : scene.children(src)) {
+                if (!scene.entities[static_cast<size_t>(c)].from_prefab) copy(c, dst);
+            }
+        };
+        for (int r : roots) copy(r, -1);
+        const std::string path = file.generic_string();
+        if (!prefab.save(path)) return say("couldn't write " + path);
+        record();
+        SceneEntity instance;
+        instance.name = unique_name(base);
+        instance.prefab = path;
+        instance.transform.position = origin.position;
+        scene.remove(roots);
+        selection = {scene.add(instance)};
+        scene.expand_prefabs();
+        rescan();
+        say("made " + path + " from " + std::to_string(roots.size()) + (roots.size() == 1 ? " thing" : " things") + "; it's an instance of it now");
+    };
+    auto add_prefab = [&](const std::string& path) {
+        record();
+        SceneEntity e;
+        e.prefab = path;
+        e.name = unique_name(fs::path(path).filename().string().substr(0, fs::path(path).filename().string().find('.')));
+        const int index = scene.add(e);
+        scene.expand_prefabs();
+        const Bounds lb = scene.local_bounds(index);
+        scene.entities[static_cast<size_t>(index)].transform.position = vec3{target.x, lb.valid() ? -lb.min.y : 0.0f, target.z};
+        selection = {index};
+    };
     auto duplicate_selection = [&] {
         const std::vector<int> roots = selection_roots();
         if (roots.empty()) return;
@@ -800,10 +859,11 @@ int main(int argc, char** argv) {
             const int dst = scene.add(e);
             if (parent == -2) fresh.push_back(dst);
             for (int c : scene.children(src)) {
-                if (c != dst) copy(c, dst);
+                if (c != dst && !scene.entities[static_cast<size_t>(c)].from_prefab) copy(c, dst);
             }
         };
         for (int r : roots) copy(r, -2); // -2: keep the original's parent
+        scene.expand_prefabs(); // a copied instance holds its prefab's contents again
         selection = fresh;
         say("duplicated " + std::to_string(fresh.size()) + " (move them with the gizmo)");
     };
@@ -935,8 +995,54 @@ int main(int argc, char** argv) {
         if (req.build_and_run) start_build();
     };
 
+    // Closing the window with unsaved changes asks first (the same box as New and Open).
+    bool close_confirmed = false;
+    on_quit_request([&] {
+        if (in_hub || !dirty || close_confirmed) return true;
+        confirm_text = "close the editor";
+        confirm_action = [&] {
+            close_confirmed = true;
+            quit();
+        };
+        popup = Popup::Confirm;
+        return false;
+    });
+
+    // Watches assets/ so the lists (+ Add, Open) are right without reopening them, and a prefab
+    // edited in another window (or by Build & run's tools) shows up in the level. Models and
+    // textures already in the level are not reloaded when their file changes; reopen the scene.
+    auto assets_signature = [&](bool prefabs_only) {
+        size_t h = 1469598103u;
+        std::error_code ec;
+        if (!fs::exists("assets", ec)) return h;
+        for (auto it = fs::recursive_directory_iterator("assets", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const std::string name = it->path().filename().string();
+            if (prefabs_only && (name.size() < 12 || name.compare(name.size() - 12, 12, ".prefab.json") != 0)) continue;
+            const auto t = it->last_write_time(ec).time_since_epoch().count();
+            h = h * 1099511628211u ^ std::hash<std::string>{}(name) ^ static_cast<size_t>(t) ^ static_cast<size_t>(it->file_size(ec));
+        }
+        return h;
+    };
+    size_t seen_assets = assets_signature(false), seen_prefabs = assets_signature(true);
+    double next_asset_check = now_seconds() + 2.0;
+
     app.update([&](Frame f) {
         runner.update();
+        if (!in_hub && now_seconds() >= next_asset_check) {
+            next_asset_check = now_seconds() + 2.0;
+            const size_t all = assets_signature(false);
+            if (all != seen_assets) {
+                seen_assets = all;
+                rescan();
+                if (const size_t prefabs = assets_signature(true); prefabs != seen_prefabs) {
+                    seen_prefabs = prefabs;
+                    scene.expand_prefabs();
+                    clamp_selection();
+                    say("a prefab changed on disk: instances reloaded");
+                }
+            }
+        }
         if (in_hub) {
             if (auto req = hub.update(f)) open_project(*req);
             return;
@@ -972,10 +1078,11 @@ int main(int argc, char** argv) {
                 }
                 const size_t before = scene.entities.size();
                 if (import_path(path) && scene.entities.size() > before) {
-                    const int e = static_cast<int>(scene.entities.size()) - 1;
-                    scene.entities.back().transform.position.x += offset;
+                    int e = static_cast<int>(scene.entities.size()) - 1;
+                    while (e > 0 && scene.entities[static_cast<size_t>(e)].from_prefab) --e; // the new one is the last real entity
+                    scene.entities[static_cast<size_t>(e)].transform.position.x += offset;
                     const Bounds b = scene.local_bounds(e);
-                    offset += (b.valid() ? b.size().x * scene.entities.back().transform.scale.x : 1.0f) + 0.5f;
+                    offset += (b.valid() ? b.size().x * scene.entities[static_cast<size_t>(e)].transform.scale.x : 1.0f) + 0.5f;
                 }
             }
         }
@@ -1138,6 +1245,7 @@ int main(int argc, char** argv) {
                 float best_d = no_limit;
                 for (size_t i = 0; i < scene.entities.size(); ++i) {
                     const int e = static_cast<int>(i);
+                    if (scene.entities[i].from_prefab) continue; // an instance is picked as a whole, by its own box
                     const Transform t = scene.world_transform(e);
                     const mat4 inv = inverse(t.matrix());
                     const vec3 o = inv.transform_point(ray.origin);
@@ -1404,7 +1512,9 @@ int main(int argc, char** argv) {
                 if (f.key_pressed(Key::D) && !block_mode) duplicate_selection();
                 if (f.key_pressed(Key::A)) {
                     selection.clear();
-                    for (size_t i = 0; i < scene.entities.size(); ++i) selection.push_back(static_cast<int>(i));
+                    for (size_t i = 0; i < scene.entities.size(); ++i) {
+                        if (!scene.entities[i].from_prefab) selection.push_back(static_cast<int>(i));
+                    }
                 }
                 if (f.key_pressed(Key::S)) {
                     if (shift || file_path.empty()) { popup = Popup::SaveAs; popup_at = {W * 0.5f - 160, H * 0.3f}; }
@@ -1428,6 +1538,7 @@ int main(int argc, char** argv) {
         world.line({0, 0.004f, -500}, {0, 0.004f, 500}, rgba{theme::axis_z.r, theme::axis_z.g, theme::axis_z.b, 0.6f});
         for (size_t i = 0; i < scene.entities.size(); ++i) {
             const SceneEntity& e = scene.entities[i];
+            if (e.from_prefab) continue;
             const Transform t = scene.world_transform(static_cast<int>(i));
             const bool selected = std::find(selection.begin(), selection.end(), static_cast<int>(i)) != selection.end();
             switch (e.kind) {
@@ -1680,6 +1791,7 @@ int main(int argc, char** argv) {
             std::vector<std::pair<int, int>> rows; // entity, depth
             std::function<void(int, int)> walk = [&](int parent, int depth) {
                 for (int c : scene.children(parent)) {
+                    if (scene.entities[static_cast<size_t>(c)].from_prefab) continue; // inside an instance: the prefab's, not editable here
                     rows.push_back({c, depth});
                     if (depth < 32) walk(c, depth + 1);
                 }
@@ -1704,7 +1816,7 @@ int main(int argc, char** argv) {
                 const SceneEntity& ent = scene.entities[static_cast<size_t>(e)];
                 const float ix = 14 + depth * 14.0f;
                 label(ent.name.empty() ? "(unnamed)" : ent.name, {ix, y + 5}, sel ? white : theme::text, 13);
-                const std::string k = kind_label(ent.kind);
+                const std::string k = ent.prefab.empty() ? kind_label(ent.kind) : "Prefab";
                 const vec2 ksz = f.measure_text(k, {.size = 11});
                 label(k, {LEFT - ksz.x - 10, y + 7}, theme::faint, 11);
             }
@@ -1962,7 +2074,7 @@ int main(int argc, char** argv) {
         } else if (selection.size() == 1) {
             const int e = selection[0];
             SceneEntity& ent = scene.entities[static_cast<size_t>(e)];
-            label(kind_label(ent.kind), {px, y}, theme::accent, 14);
+            label(ent.prefab.empty() ? kind_label(ent.kind) : "Prefab", {px, y}, theme::accent, 14);
             y += 24;
             label("Name", {px, y + 4}, theme::dim, 12);
             text_box("name", Rect{{px + 62, y}, {pw - 62, 24}}, ent.name, [&, e](const std::string& s) {
@@ -1989,6 +2101,20 @@ int main(int argc, char** argv) {
                 label(ent.kind == SceneEntity::Kind::Model ? "Tint" : "Color", {px, y + 4}, theme::dim, 12);
                 color_row("color", px + 62, y, pw - 62, ent.color);
                 y += 30;
+            }
+            if (!ent.prefab.empty()) {
+                heading("Prefab");
+                label(fs::path(ent.prefab).filename().string(), {px, y}, theme::dim, 12);
+                y += 20;
+                label("Position, rotation, scale and properties are this", {px, y}, theme::faint, 11);
+                y += 16;
+                label("instance's own; the rest comes from the file.", {px, y}, theme::faint, 11);
+                y += 22;
+                const std::string path = ent.prefab;
+                if (button("Edit the prefab", Rect{{px, y}, {pw, 28}}, false, 13)) {
+                    unless_unsaved("open the prefab", [&, path] { open_file(path); });
+                }
+                y += 38;
             }
             if (ent.kind == SceneEntity::Kind::Model) {
                 label("File", {px, y + 4}, theme::dim, 12);
@@ -2199,7 +2325,11 @@ int main(int argc, char** argv) {
                 case Popup::Add:
                     title = "Add";
                     items = {"Box", "Sphere", "Cylinder", "Cone", "Plane", "Point light", "Spot light", "Trigger volume", "Spawn point", "Empty (group)",
-                             "Blocks (voxels)", "Model...", "Voxel model (.vox)..."};
+                             "Blocks (voxels)", "Model...", "Voxel model (.vox)...", "Prefab..."};
+                    break;
+                case Popup::AddPrefab:
+                    title = prefab_files.empty() ? "No prefabs yet (select things, right-click: Make prefab)" : "Prefabs in assets/";
+                    items = prefab_files;
                     break;
                 case Popup::AddVox:
                     title = vox_files.empty() ? "No .vox files in assets/" : "MagicaVoxel files in assets/";
@@ -2217,7 +2347,7 @@ int main(int argc, char** argv) {
                     break;
                 case Popup::Context:
                     title = context_entity >= 0 && context_entity < static_cast<int>(scene.entities.size()) ? scene.entities[static_cast<size_t>(context_entity)].name : "";
-                    items = {"Rename", "Duplicate", "Delete", "Unparent", "Frame (F)"};
+                    items = {"Rename", "Duplicate", "Make prefab", "Delete", "Unparent", "Frame (F)"};
                     break;
                 default: break;
             }
@@ -2317,7 +2447,10 @@ int main(int argc, char** argv) {
                         if (chosen < 10) add_kind(kinds[chosen]);
                         else if (chosen == 10) new_block_object();
                         else if (chosen == 11) { popup = Popup::AddModel; popup_at = at; }
-                        else { popup = Popup::AddVox; popup_at = at; }
+                        else if (chosen == 12) { popup = Popup::AddVox; popup_at = at; }
+                        else { popup = Popup::AddPrefab; popup_at = at; }
+                    } else if (was == Popup::AddPrefab) {
+                        add_prefab(item);
                     } else if (was == Popup::AddModel) {
                         add_model(item);
                     } else if (was == Popup::AddVox) {
@@ -2341,6 +2474,8 @@ int main(int argc, char** argv) {
                             };
                         } else if (item == "Duplicate") {
                             duplicate_selection();
+                        } else if (item == "Make prefab") {
+                            make_prefab();
                         } else if (item == "Delete") {
                             delete_selection();
                         } else if (item == "Unparent") {

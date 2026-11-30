@@ -116,6 +116,12 @@ JSON, written with sorted keys and two-space indents so it diffs well in git:
 - `parent` is an index into `entities`. On load, a parent that's missing, or that would make a loop, is set to -1 instead of trusted, so a hand-edited file can't hang anything.
 - Loading and re-saving without changes gives the identical file.
 
+### Prefabs
+
+An entity with `"prefab": "assets/prefabs/door.prefab.json"` (and no other look; leave its kind `empty`) is an *instance*: it stands for everything in that file, placed under it. The prefab file is an ordinary scene file (only its `entities` are used; its sun, sky and fog are ignored), so you can build one in the editor and open it like any scene. The instance keeps its own transform and `properties`; the contents come from the file, so editing the prefab changes every instance the next time a scene loads. A prefab may hold instances of other prefabs (up to 8 deep; a prefab that contains itself stops there with a warning). A missing prefab file logs a warning and leaves an empty instance.
+
+In memory, an instance's contents are real entities with `from_prefab = true`, parented under the instance and placed after every real entity. `to_json()` leaves them out (the file names the prefab instead), `add()` inserts real entities before them, and `expand_prefabs()` rebuilds them from the files (after adding an instance, or after a prefab file changed). Block objects inside a prefab are copied per instance, so one instance's blocks changing doesn't change another's. Properties on an instance are on its root only: a game that wants a door's `locked` reads it from the instance, not from the parts. Overrides beyond transform and properties (a different color for one instance, say) aren't supported.
+
 ## Things to know
 
 - **Paths are relative to the working directory**, like every other file in Thistle: the editor writes `assets/...` and the game runs with its `assets/` folder beside it.
@@ -124,6 +130,8 @@ JSON, written with sorted keys and two-space indents so it diffs well in git:
 - **`world_transform` walks up the parents each call.** Levels have hundreds of things, not millions, so that's cheap, but cache it for anything that doesn't move.
 
 ## What's been verified
+
+- **Prefabs** (`scene3d_smoketest`): contents follow the real entities and are marked; adding a real entity goes before them; each instance's parts sit where that instance is; an instance's bounds are the box around what it holds; saving writes only the real entities and the prefab's path (not its contents), and loading expands them again; an instance keeps its own properties; editing the prefab file changes the next load; removing an instance takes its contents; a prefab inside a prefab expands; two instances don't share blocks; a self-containing prefab stops expanding; a missing file doesn't crash.
 
 - **Per-entity materials, wedges and the `collider` property** (`scene3d_smoketest`, `mesh3d_smoketest`): the new fields and the wedge kind round-trip byte for byte, and an entity that sets none of them writes none of the keys; the wedge mesh is a closed, outward-wound mesh with the right volume and slope normal; a character walks up a wedge ramp onto a platform and stands at the right height; `collider = box` makes a ray that misses a dense sphere's curve land on its bounding box, and `none` adds nothing. **Not checked:** how a textured entity *looks* (the test draws it without error; nobody has looked at it), and the Thistle Editor has no controls for any of it (it loads and draws them, and a wedge has a name and color there).
 - **A known gap in the character controller, found while testing the wedge:** a character that walks up a ramp whose high end is a bare vertical wall (nothing to step onto) and keeps pushing into that wall can sink through the slope. Ramps that lead onto something, which is what ramps are for, work. It's old code this change didn't touch; it needs its own look.

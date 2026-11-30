@@ -1007,9 +1007,14 @@ void cleanup_cb() {
     sg_shutdown();
 }
 
+std::function<bool()> g_quit_allowed;
+
 void event_cb(const sapp_event* e) {
     if (detail::debug_ui_event(e)) return;
     switch (e->type) {
+        case SAPP_EVENTTYPE_QUIT_REQUESTED:
+            if (g_quit_allowed && !g_quit_allowed()) sapp_cancel_quit();
+            break;
 #if !defined(__EMSCRIPTEN__) // on the web a drop gives names, not readable paths
         case SAPP_EVENTTYPE_FILES_DROPPED:
             for (int i = 0; i < sapp_get_num_dropped_files(); ++i) g_state->dropped_files.emplace_back(sapp_get_dropped_file_path(i));
@@ -2242,6 +2247,8 @@ void set_fullscreen(bool fullscreen) {
 bool is_fullscreen() { return sapp_is_fullscreen(); }
 
 void quit() { sapp_request_quit(); }
+
+void on_quit_request(std::function<bool()> allow) { g_quit_allowed = std::move(allow); }
 
 void set_clipboard(const std::string& text) {
 #if defined(__APPLE__)
