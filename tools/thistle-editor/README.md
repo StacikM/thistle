@@ -154,13 +154,19 @@ Adding a block type can't be undone (types only accumulate; an unused one costs 
 
 Several files dropped at once are placed side by side. A model whose references point outside its own folder (`../textures/x.png`) is imported without those files, and the status bar says how many were missing.
 
+## Prefabs
+
+A prefab is a saved group you can place many times. Select things, right-click, **Make prefab**: they're written to `assets/prefabs/<name>.prefab.json` (an ordinary scene file) and replaced by one instance, at the position of the first thing selected. **+ Add → Prefab...** places another one. An instance shows as one item in the Outliner (marked "Prefab", its parts hidden) and moves, turns and scales as a whole; the Inspector gives it its own position, rotation, scale and properties. **Edit the prefab** in the Inspector opens the prefab file as a scene: change it, save, and open the level again (or just leave the level open: the editor notices the file changed within a couple of seconds and reloads every instance). Duplicate copies an instance with its prefab. Format details: [docs/scene3d.md](../../docs/scene3d.md#prefabs).
+
+Checked: the level renders four instances of a two-part prefab at their places under Xvfb (screenshot), the Outliner lists them as "Prefab" rows with parts hidden, and the engine side is tested headlessly. **Not clicked through:** Make prefab, Add → Prefab, Edit the prefab and the live reload, and Duplicate on an instance. Picking an instance uses the box around its parts, so a click in a gap inside that box still selects it.
+
 ## Files
 
 - **Save** (Ctrl+S) writes the current file. **Save as** (Ctrl+Shift+S, or Save on a new scene) asks for a name and writes `assets/scenes/<name>.scene.json`.
 - **Open** (Ctrl+O) lists the scenes under `assets/` (and any `.scene.json` lying directly in the project folder).
 - **New** (Ctrl+N) starts a scene with a ground plane and a `player_start` spawn point.
 - New and Open clear the undo history, so with unsaved changes they ask first ("Discard changes" / "Cancel").
-- Closing the window doesn't ask. Save first.
+- Closing the window with unsaved changes asks first, with the same "Discard changes" / "Cancel" box (`on_quit_request` in the engine; the close button and Alt+F4 both go through it). Checked on Linux by code and build only: not clicked through, since Xvfb has no close button to press. The Windows and macOS close buttons are untested.
 
 ### Layouts from the old editor
 
@@ -173,10 +179,11 @@ Two things don't carry over exactly:
 
 ## What it doesn't do (yet)
 
-- No prefabs, no multiple scenes open at once, no copy/paste between scenes.
-- No play button: run your game to see the level in it.
+- No multiple scenes open at once, no copy/paste between scenes.
+- Prefab instances can change their transform and properties, nothing else (no per-instance colors or swapped parts), and you can't select or move a single part inside an instance: edit the prefab instead.
+- Build & run (the top bar) is the play button: it saves, builds and runs the game. It doesn't hand the game your open scene; the game loads whichever scene it names.
 - Physics isn't set up here. A game reads the scene and makes bodies for what it wants (see [docs/scene3d.md](../../docs/scene3d.md)).
-- It doesn't watch `assets/` for changes. The lists refresh when you open Open or `+ Add`.
+- It checks `assets/` every two seconds, so new and removed files appear in Open and `+ Add` without reopening them, and a changed `.prefab.json` is reloaded into the level. It does **not** reload a model or texture that's already in the level when its file changes (the engine keeps them loaded once per path): reopen the scene for that.
 - There's one viewport. There's no split view and no orthographic camera: the numpad views are perspective.
 
 ## What's been verified

@@ -144,9 +144,11 @@ std::string Scene3D::to_json(bool voxel_blocks) const {
     };
     nlohmann::json list = nlohmann::json::array();
     for (const SceneEntity& e : entities) {
+        if (e.from_prefab) continue; // the prefab's file has it
         nlohmann::json je = {{"name", e.name}, {"kind", kind_name(e.kind)}, {"parent", e.parent}, {"position", e.transform.position},
                              {"rotation", e.transform.rotation}, {"scale", e.transform.scale}, {"color", e.color}};
         if (e.kind == SceneEntity::Kind::Model) je["model"] = e.model;
+        if (!e.prefab.empty()) je["prefab"] = e.prefab;
         if (!e.texture.empty()) je["texture"] = e.texture;
         if (!e.normal_texture.empty()) je["normal_texture"] = e.normal_texture;
         if (e.metallic >= 0.0f) je["metallic"] = e.metallic;
@@ -220,6 +222,7 @@ bool Scene3D::from_json(const std::string& text) {
         e.transform.rotation = std::fabs(len2 - 1.0f) > 1e-4f ? normalize(r) : r;
         e.transform.scale = get_or(je, "scale", vec3{1, 1, 1});
         e.model = get_or<std::string>(je, "model", "");
+        e.prefab = get_or<std::string>(je, "prefab", "");
         e.color = get_or(je, "color", white);
         e.texture = get_or<std::string>(je, "texture", "");
         e.normal_texture = get_or<std::string>(je, "normal_texture", "");
@@ -260,8 +263,41 @@ bool Scene3D::from_json(const std::string& text) {
             if (walk >= n) break;
         }
     }
-    place_voxels();
+    expand_prefabs(); // also places the blocks
     return true;
+}
+
+void Scene3D::expand_prefabs() {
+    // A prefab that contains itself (directly or through another) would never end.
+    static thread_local int depth = 0;
+    entities.erase(std::remove_if(entities.begin(), entities.end(), [](const SceneEntity& e) { return e.from_prefab; }), entities.end());
+    const int real = static_cast<int>(entities.size());
+    if (depth >= 8) {
+        for (int i = 0; i < real; ++i) {
+            if (!entities[static_cast<size_t>(i)].prefab.empty()) log_warn("Scene3D: prefab '" + entities[static_cast<size_t>(i)].prefab + "' nests too deeply (does it contain itself?); left empty");
+        }
+        place_voxels();
+        return;
+    }
+    ++depth;
+    for (int i = 0; i < real; ++i) {
+        const std::string path = entities[static_cast<size_t>(i)].prefab;
+        if (path.empty()) continue;
+        Scene3D contents;
+        if (!contents.load(path)) {
+            log_warn("Scene3D: the prefab '" + path + "' (used by '" + entities[static_cast<size_t>(i)].name + "') didn't load; the instance is empty");
+            continue;
+        }
+        const int base = static_cast<int>(entities.size());
+        for (SceneEntity e : contents.entities) {
+            e.parent = e.parent < 0 ? i : e.parent + base;
+            if (e.voxels) e.voxels = std::make_shared<VoxelWorld>(e.voxels->copy()); // each instance's own blocks
+            e.from_prefab = true;
+            entities.push_back(std::move(e));
+        }
+    }
+    --depth;
+    place_voxels();
 }
 
 bool Scene3D::save(const std::string& path) const {
@@ -281,10 +317,16 @@ bool Scene3D::load(const std::string& path) {
 }
 
 int Scene3D::add(const SceneEntity& entity) {
-    entities.push_back(entity);
-    int& p = entities.back().parent;
-    if (p >= static_cast<int>(entities.size()) - 1) p = -1;
-    return static_cast<int>(entities.size()) - 1;
+    int at = static_cast<int>(entities.size());
+    while (at > 0 && entities[static_cast<size_t>(at - 1)].from_prefab) --at; // before the prefabs' contents
+    if (entity.from_prefab) at = static_cast<int>(entities.size());
+    entities.insert(entities.begin() + at, entity);
+    for (size_t i = static_cast<size_t>(at) + 1; i < entities.size(); ++i) {
+        if (entities[i].parent >= at) ++entities[i].parent;
+    }
+    int& p = entities[static_cast<size_t>(at)].parent;
+    if (p >= at) p = -1;
+    return at;
 }
 
 void Scene3D::remove(int index) { remove(std::vector<int>{index}); }
@@ -380,6 +422,27 @@ void Scene3D::set_world_transform(int index, const Transform& world) {
 Bounds Scene3D::local_bounds(int index) const {
     if (index < 0 || index >= static_cast<int>(entities.size())) return {};
     const SceneEntity& e = entities[static_cast<size_t>(index)];
+    if (!e.prefab.empty() && !e.from_prefab) { // the box around what it holds, in its own space
+        Bounds all;
+        const Transform root = world_transform(index);
+        const quat unturn = root.rotation.inverse();
+        auto safe = [](float v, float d) { return std::fabs(d) > 1e-8f ? v / d : v; };
+        for (size_t i = 0; i < entities.size(); ++i) {
+            if (!entities[i].from_prefab) continue;
+            bool under = false;
+            for (int p = entities[i].parent, steps = 0; p >= 0 && steps < 64; p = entities[static_cast<size_t>(p)].parent, ++steps) under = under || p == index;
+            if (!under) continue;
+            const Bounds b = local_bounds(static_cast<int>(i));
+            if (!b.valid()) continue;
+            const Transform world = world_transform(static_cast<int>(i));
+            for (int c = 0; c < 8; ++c) {
+                const vec3 w = (world * Transform(vec3{(c & 1) ? b.max.x : b.min.x, (c & 2) ? b.max.y : b.min.y, (c & 4) ? b.max.z : b.min.z})).position;
+                const vec3 r = unturn * (w - root.position);
+                all.add({safe(r.x, root.scale.x), safe(r.y, root.scale.y), safe(r.z, root.scale.z)});
+            }
+        }
+        if (all.valid()) return all;
+    }
     switch (e.kind) {
         case SceneEntity::Kind::Model: {
             const Bounds b = model_bounds(model(index));

@@ -703,6 +703,11 @@ bool is_fullscreen();
 // Closes the window at the end of this frame (App::run() then returns).
 void quit();
 
+// Called when the window is asked to close (its close button, Alt+F4, or quit() itself). Return false to keep
+// it open, e.g. to ask "save first?" and call quit() again once answered. Without one, closing just closes.
+// Not on the web, where a tab can't refuse to close.
+void on_quit_request(std::function<bool()> allow);
+
 // Trigger device haptic feedback (iOS only; a no-op elsewhere).
 enum class Haptic { Light, Medium, Heavy, Success };
 void haptic(Haptic style = Haptic::Light);
@@ -3159,6 +3164,13 @@ struct SceneEntity {
     // Kind::Voxels with textured blocks: the atlas image, and its tile size in pixels.
     std::string atlas;
     int atlas_tile = 16;
+    // A prefab instance: an Empty with this set (a .prefab.json path, which is a scene file) stands for
+    // everything in that file, placed under it. Its transform and properties are the instance's own; the
+    // contents come from the file, so editing the prefab changes every instance the next time a scene loads.
+    std::string prefab;
+    // Set on the entities an instance's contents became (Scene3D puts them after every real entity, under
+    // the instance). They are not saved, and not for editing: change the prefab, or the instance's own transform.
+    bool from_prefab = false;
 
     std::string property(const std::string& key, const std::string& fallback = {}) const;
     void set_property(const std::string& key, const std::string& value);
@@ -3182,7 +3194,10 @@ public:
     std::string to_json(bool voxel_blocks = true) const;
     bool from_json(const std::string& text);
 
-    int add(const SceneEntity& entity);  // returns its index
+    int add(const SceneEntity& entity);  // returns its index (a real entity goes before the contents of prefab instances, so those stay last)
+    // Throws away every from_prefab entity and makes them again from the prefab files: after adding an
+    // instance, or after a prefab file changed. Indices of real entities don't move.
+    void expand_prefabs();
     void remove(int index);              // and everything under it; later indices shift down
     void remove(const std::vector<int>& indices); // several at once (removing them one by one would shift the later ones)
     // Moves `child` under `parent` (-1: the top), keeping where it is in the
