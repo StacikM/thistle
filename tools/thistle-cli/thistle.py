@@ -269,6 +269,18 @@ def _check_server(root: Path, name: str) -> None:
             "Add these lines before its add_executable():\n\n" + SERVER_CMAKE_LINES.replace("NAME", name))
 
 
+def _configure_speedups() -> list:
+    # A rebuilt-from-scratch build folder (deleting build/, switching Debug/Release, a CI clone) recompiles the whole
+    # engine, ~30 s on 4 cores. A compiler cache makes that near-instant when the same sources were built before.
+    flags = []
+    cache = shutil.which("ccache") or shutil.which("sccache")
+    if cache:
+        flags += [f"-DCMAKE_C_COMPILER_LAUNCHER={cache}", f"-DCMAKE_CXX_COMPILER_LAUNCHER={cache}"]
+    if os.name != "nt" and shutil.which("ninja"):
+        flags += ["-G", "Ninja"]
+    return flags
+
+
 def cmd_build(args) -> None:
     root = find_project_root(Path.cwd())
     config = _config_name(args)
@@ -280,13 +292,13 @@ def cmd_build(args) -> None:
         _check_server(root, name)
         build_dir = root / "build-server"
         if not (build_dir / "CMakeCache.txt").exists():
-            run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", "-DTHISTLE_SERVER_ONLY=ON"])
+            run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", "-DTHISTLE_SERVER_ONLY=ON", *_configure_speedups()])
         run(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2),
              "--target", f"{name}-server"])
         return
     build_dir = root / "build"
     if not (build_dir / "CMakeCache.txt").exists():
-        run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}"])
+        run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", *_configure_speedups()])
     # All cores: without it Make builds one file at a time, and the first
     # build (the whole engine) takes many times longer than it needs to.
     run(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2)])
