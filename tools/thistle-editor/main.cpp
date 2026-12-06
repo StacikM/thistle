@@ -1533,7 +1533,29 @@ int main(int argc, char** argv) {
         // ------------------------------------------------------ the 3D view
         World world;
         scene.draw(world);
-        world.grid({std::round(target.x), 0.002f, std::round(target.z)}, 60.0f, 1.0f, rgba{1, 1, 1, 0.08f});
+        {
+            // The grid stays on the world's lattice and fades out with distance from what the camera orbits, so it
+            // has no edge to slide past as the camera moves, and coarsens when zoomed out (finer lines would be a haze).
+            const float step = distance < 20.0f ? 1.0f : distance < 80.0f ? 5.0f : 20.0f;
+            const float reach = std::clamp(distance * 3.0f, 60.0f, 600.0f);
+            const float piece = reach / 10.0f;
+            const float cx = std::round(target.x / step) * step, cz = std::round(target.z / step) * step;
+            const int lines = static_cast<int>(reach / step);
+            for (int i = -lines; i <= lines; ++i) {
+                const float at_x = cx + i * step, at_z = cz + i * step;
+                for (int k = -10; k < 10; ++k) {
+                    const float a0 = k * piece, a1 = (k + 1) * piece;
+                    auto fade = [&](float along, float across) {
+                        const float d = std::sqrt(along * along + across * across) / reach;
+                        return d >= 1.0f ? 0.0f : std::pow(1.0f - d, 1.5f);
+                    };
+                    const float mid = (a0 + a1) * 0.5f;
+                    const float fx = fade(mid, at_z - target.z), fz = fade(mid, at_x - target.x);
+                    if (fx > 0.01f) world.line({cx + a0, 0.002f, at_z}, {cx + a1, 0.002f, at_z}, rgba{1, 1, 1, 0.14f * fx});
+                    if (fz > 0.01f) world.line({at_x, 0.002f, cz + a0}, {at_x, 0.002f, cz + a1}, rgba{1, 1, 1, 0.14f * fz});
+                }
+            }
+        }
         world.line({-500, 0.004f, 0}, {500, 0.004f, 0}, rgba{theme::axis_x.r, theme::axis_x.g, theme::axis_x.b, 0.6f});
         world.line({0, 0.004f, -500}, {0, 0.004f, 500}, rgba{theme::axis_z.r, theme::axis_z.g, theme::axis_z.b, 0.6f});
         for (size_t i = 0; i < scene.entities.size(); ++i) {
