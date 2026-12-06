@@ -398,8 +398,8 @@ int main() {
         // Prefabs: a scene file used as a part of another, with each instance placed on its own.
         const std::filesystem::path dir = std::filesystem::temp_directory_path() / "thistle_scene3d_prefab";
         std::filesystem::create_directories(dir);
-        const std::string door_path = (dir / "door.prefab.json").string();
-        const std::string room_path = (dir / "room.prefab.json").string();
+        const std::string door_path = (dir / "door.prefab.json").generic_string(); // forward slashes: a Windows path's backslashes get escaped in JSON
+        const std::string room_path = (dir / "room.prefab.json").generic_string();
         {
             Scene3D door;
             SceneEntity frame;
