@@ -13,3 +13,4 @@ compile_commands.json
 *.exe
 __pycache__/
 *.pyc
+site/_build/
