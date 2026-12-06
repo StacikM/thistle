@@ -154,6 +154,12 @@ Adding a block type can't be undone (types only accumulate; an unused one costs 
 
 Several files dropped at once are placed side by side. A model whose references point outside its own folder (`../textures/x.png`) is imported without those files, and the status bar says how many were missing.
 
+## Look and viewport
+
+Rounded buttons and fields, dividers between panels and under each Inspector heading, a bar on the selected Outliner row. The viewport has an axis widget in its top-right corner (which way X, Y and Z point; it's a display, not clickable yet) and a line top-left with the frame rate, how many things the scene has, how many are selected and the distance to the view's center. The ground grid stays on the world's 1 m lattice and fades out with distance, with no edge to slide past, and coarsens to 5 m and 20 m cells as you zoom out. Checked by screenshot under Xvfb (Linux) only. Resizable panels and an asset browser are not done yet.
+
+Delete (or X, or Backspace) deletes the selection and says how many things went in the status bar; with nothing selected it says so. In testing under Xvfb it deleted the clicked thing, including after a click in an Inspector field first. A report that Del did nothing on Windows is not reproduced.
+
 ## Prefabs
 
 A prefab is a saved group you can place many times. Select things, right-click, **Make prefab**: they're written to `assets/prefabs/<name>.prefab.json` (an ordinary scene file) and replaced by one instance, at the position of the first thing selected. **+ Add → Prefab...** places another one. An instance shows as one item in the Outliner (marked "Prefab", its parts hidden) and moves, turns and scales as a whole; the Inspector gives it its own position, rotation, scale and properties. **Edit the prefab** in the Inspector opens the prefab file as a scene: change it, save, and open the level again (or just leave the level open: the editor notices the file changed within a couple of seconds and reloads every instance). Duplicate copies an instance with its prefab. Format details: [docs/scene3d.md](../../docs/scene3d.md#prefabs).

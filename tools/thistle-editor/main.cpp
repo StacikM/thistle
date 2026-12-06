@@ -284,6 +284,7 @@ int main(int argc, char** argv) {
     enum class Tool { Move, Rotate, Scale } tool = Tool::Move;
     std::string file_path;
     bool dirty = false;
+    float fps_smooth = 0.0f;
     std::string status;
     double status_time = 0.0;
     auto say = [&](const std::string& s) {
@@ -782,10 +783,12 @@ int main(int argc, char** argv) {
     };
 
     auto delete_selection = [&] {
-        if (selection.empty()) return;
+        if (selection.empty()) return say("nothing selected to delete (click something first)");
+        const size_t count = selection.size();
         record();
         scene.remove(selection); // all at once: removing one shifts the indices after it
         selection.clear();
+        say("deleted " + std::to_string(count) + (count == 1 ? " thing" : " things") + " (Ctrl+Z brings back)");
     };
     auto make_prefab = [&] {
         std::vector<int> roots;
@@ -1664,13 +1667,18 @@ int main(int argc, char** argv) {
 
         // ------------------------------------------------------ widgets
         auto button = [&](const std::string& label, Rect r, bool on = false, float size = 14.0f) {
-            ButtonStyle s;
-            s.bg = on ? theme::field_active : theme::field;
-            s.bg_hover = on ? theme::field_active : theme::field_hover;
-            s.bg_press = theme::accent;
-            s.text = theme::text;
-            s.text_size = size;
-            return f.button(label, r, s) && !typing;
+            const bool hover = r.contains(m);
+            const bool held = hover && left_down;
+            rgba bg = on ? theme::field_active : theme::field;
+            if (held) bg = theme::accent;
+            else if (hover) bg = on ? rgba{theme::field_active.r + 0.06f, theme::field_active.g + 0.06f, theme::field_active.b + 0.06f, 1.0f} : theme::field_hover;
+            f.rounded_rect(r.pos, r.size, 4.0f, bg, 4);
+            float fit = size;
+            const vec2 ts = f.measure_text(label, {.size = fit});
+            if (ts.x > r.size.x - 8) fit = size * (r.size.x - 8) / ts.x;
+            const vec2 tsz = f.measure_text(label, {.size = fit});
+            f.text(label, {r.pos.x + (r.size.x - tsz.x) * 0.5f, r.pos.y + (r.size.y - fit) * 0.5f - 1.0f}, {.size = fit, .color = held ? rgb(0.1f, 0.1f, 0.1f) : theme::text});
+            return hover && left_pressed && !typing;
         };
         auto label = [&](const std::string& t, vec2 p, rgba c = theme::dim, float size = 13.0f) { f.text(t, p, {.size = size, .color = c}); };
         // A number: drag left/right to change, double-click to type.
@@ -1685,7 +1693,7 @@ int main(int argc, char** argv) {
                 typed_id.clear();
             }
             if (is_text) text_rect = r;
-            f.rect(r.pos, r.size, is_text ? theme::field_active : active_field == id ? theme::field_active : hover ? theme::field_hover : tint);
+            f.rounded_rect(r.pos, r.size, 3.0f, is_text ? theme::field_active : active_field == id ? theme::field_active : hover ? theme::field_hover : tint, 3);
             const std::string shown = is_text ? text_input() + "|" : fmt(v, decimals);
             const vec2 tsz = f.measure_text(shown, {.size = 13});
             f.text(shown, {r.pos.x + (r.size.x - tsz.x) * 0.5f, r.pos.y + (r.size.y - 13) * 0.5f - 1}, {.size = 13, .color = theme::text});
@@ -1719,7 +1727,7 @@ int main(int argc, char** argv) {
             const bool is_text = text_field == id;
             const bool hover = r.contains(m) && !popup_open;
             if (is_text) text_rect = r;
-            f.rect(r.pos, r.size, is_text ? theme::field_active : hover ? theme::field_hover : theme::field);
+            f.rounded_rect(r.pos, r.size, 3.0f, is_text ? theme::field_active : hover ? theme::field_hover : theme::field, 3);
             std::string shown = is_text ? text_input() + "|" : value;
             float size = 13.0f;
             const vec2 tsz = f.measure_text(shown, {.size = size});
@@ -1833,7 +1841,10 @@ int main(int argc, char** argv) {
                 const bool sel = std::find(selection.begin(), selection.end(), e) != selection.end();
                 const bool hov = rr.contains(m) && list.contains(m) && !popup_open;
                 if (hov) hover_row = e;
-                if (sel) f.rect(rr.pos, rr.size, rgba{theme::accent.r, theme::accent.g, theme::accent.b, 0.30f});
+                if (sel) {
+                    f.rect(rr.pos, rr.size, rgba{theme::accent.r, theme::accent.g, theme::accent.b, 0.26f});
+                    f.rect(rr.pos, {3, rr.size.y}, theme::accent);
+                }
                 else if (hov) f.rect(rr.pos, rr.size, rgba{1, 1, 1, 0.05f});
                 const SceneEntity& ent = scene.entities[static_cast<size_t>(e)];
                 const float ix = 14 + depth * 14.0f;
@@ -1911,10 +1922,41 @@ int main(int argc, char** argv) {
         // ------------------------------------------------------ inspector
         const float px = W - RIGHT + 12, pw = RIGHT - 24;
         f.rect({W - RIGHT, TOP}, {RIGHT, H - TOP - BOTTOM}, theme::panel);
+        f.rect({LEFT - 1, TOP}, {1, H - TOP - BOTTOM}, theme::divider);
+        f.rect({W - RIGHT, TOP}, {1, H - TOP - BOTTOM}, theme::divider);
+        f.rect({0, TOP - 1}, {W, 1}, theme::divider);
+        {
+            // Viewport overlays: how the world is turned (click-free), and a line of what's in view.
+            const float shown_fps = 1.0f / std::max(f.dt, 1e-4f);
+            fps_smooth = fps_smooth <= 0.0f ? shown_fps : fps_smooth + (shown_fps - fps_smooth) * 0.05f;
+            int real = 0;
+            for (const SceneEntity& e : scene.entities) real += e.from_prefab ? 0 : 1;
+            const std::string stats = std::to_string(static_cast<int>(std::round(fps_smooth))) + " fps   " + std::to_string(real) + " things   " +
+                                      std::to_string(selection.size()) + " selected   " + fmt(distance, 1) + " m from the view's center";
+            const vec2 ssz = f.measure_text(stats, {.size = 12});
+            f.rounded_rect({view.pos.x + 8, view.pos.y + 8}, {ssz.x + 16, 22}, 4.0f, rgba{0, 0, 0, 0.45f}, 4);
+            f.text(stats, {view.pos.x + 16, view.pos.y + 12}, {.size = 12, .color = rgba{1, 1, 1, 0.8f}});
+            const vec2 c{view.pos.x + view.size.x - 56.0f, view.pos.y + 56.0f};
+            f.circle(c, 44.0f, rgba{0, 0, 0, 0.30f});
+            const vec3 r = camera.rotation.right(), u = camera.rotation.up(), fwd = camera.rotation.forward();
+            struct Axis { vec3 dir; rgba color; const char* name; };
+            Axis axes[3] = {{{1, 0, 0}, theme::axis_x, "X"}, {{0, 1, 0}, theme::axis_y, "Y"}, {{0, 0, 1}, theme::axis_z, "Z"}};
+            std::sort(axes, axes + 3, [&](const Axis& a, const Axis& b) { return dot(a.dir, fwd) > dot(b.dir, fwd); }); // far ones first
+            for (const Axis& a : axes) {
+                const vec2 tip = c + vec2{dot(a.dir, r), -dot(a.dir, u)} * 30.0f;
+                const vec2 tail = c - vec2{dot(a.dir, r), -dot(a.dir, u)} * 30.0f;
+                const float near_ness = 0.55f + 0.45f * (-dot(a.dir, fwd));
+                f.circle(tail, 4.0f, rgba{a.color.r, a.color.g, a.color.b, 0.35f});
+                f.line(c, tip, rgba{a.color.r, a.color.g, a.color.b, near_ness}, 2.5f);
+                f.circle(tip, 8.5f, rgba{a.color.r, a.color.g, a.color.b, near_ness});
+                f.text(a.name, {tip.x - 4.0f, tip.y - 7.0f}, {.size = 12, .color = rgb(0.08f, 0.08f, 0.08f)});
+            }
+        }
         float y = TOP + 10;
         auto heading = [&](const std::string& t) {
-            label(t, {px, y}, theme::accent, 13);
-            y += 22;
+            f.rect({px - 12, y - 6}, {pw + 24, 1}, theme::divider);
+            label(t, {px, y + 2}, theme::accent, 13);
+            y += 26;
         };
         auto vec_row = [&](const std::string& id, const std::string& name, vec3& v, float speed, int decimals) {
             label(name, {px, y + 4}, theme::dim, 12);
