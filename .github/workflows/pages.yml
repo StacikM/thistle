@@ -1,0 +1,45 @@
+# The website (site/): builds on every change to the docs or the site, and on main publishes it to GitHub Pages.
+# One-time setup in the repo's Settings > Pages: set Source to "GitHub Actions".
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/**.md", ".github/workflows/pages.yml"]
+  pull_request:
+    paths: ["site/**", "docs/**.md", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install markdown==3.7 pygments==2.18.0
+      - run: python3 site/build.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/_build
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
