@@ -167,7 +167,7 @@ def shell(title: str, body: str, prefix: str, sidebar: str = "", toc: str = "", 
 """
 
 
-ENGINES = ["Thistle", "Unreal Engine 5", "Godot 4", "Cocos2d-x", "raylib"]
+ENGINES = ["Thistle", "Unreal Engine 5", "Godot 4", "Cocos2d-x (maintenance paused)", "raylib 6"]
 # Cells: True = yes, False = no, a string = the short answer. The last column of each row is a note for Thistle's own gaps.
 COMPARE = [
     ("Basics", None),
@@ -253,7 +253,7 @@ thistle new mygame &amp;&amp; cd mygame &amp;&amp; thistle run</code></pre>
   <h2>How it compares</h2>
   <p class="compare-intro">Thistle is a small engine, not a replacement for Unreal or Godot. This is where it fits next to other engines you can write C++ games in, including where it's behind.</p>
   __COMPARE__
-  <p class="compare-note">Written from general knowledge of each project, not re-checked against their latest releases, so details may be out of date; engines change. "Basic" means it has some 3D drawing but not a full lit renderer with PBR and shadows. "Used to ship big commercial games" is about track record, not quality. If a cell is wrong, open an issue on GitHub.</p>
+  <p class="compare-note">Checked in December 2026 against the engines' own pages and recent coverage: Unreal's license (royalty on revenue above $1M), Godot's GDExtension for C++, Cocos2d-x's maintenance being paused (its makers point people to Cocos Creator, which is not a C++ engine), and raylib 6.0 (April 2026, a C library). The rest of the cells are from general knowledge of each project and not re-checked, so details may be out of date. "Basic" means it can draw 3D but isn't a full lit renderer with PBR and shadows. "Used to ship big commercial games" is about track record, not quality. If a cell is wrong, open an issue on GitHub.</p>
 </section>
 
 <section class="section about">
