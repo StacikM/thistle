@@ -291,12 +291,14 @@ def cmd_build(args) -> None:
         name = read_project(root)["name"]
         _check_server(root, name)
         build_dir = root / "build-server"
+        _drop_foreign_cmake_cache(build_dir)
         if not (build_dir / "CMakeCache.txt").exists():
             run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", "-DTHISTLE_SERVER_ONLY=ON", *_configure_speedups()])
         run(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2),
              "--target", f"{name}-server"])
         return
     build_dir = root / "build"
+    _drop_foreign_cmake_cache(build_dir)
     if not (build_dir / "CMakeCache.txt").exists():
         run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", *_configure_speedups()])
     # All cores: without it Make builds one file at a time, and the first
@@ -387,9 +389,46 @@ def _default_bin_dir() -> Path:
     return Path(env) if env else Path.home() / ".local" / "bin"
 
 
+def _drop_foreign_cmake_cache(build_dir: Path) -> None:
+    """A build folder configured by one CMake can't be rebuilt by another (a Visual Studio's bundled CMake, then a
+    winget-installed newer one): CMake mixes the two's modules and fails with errors like 'No preprocessor test for
+    "PellesC"'. build/ is only generated files, so when the CMake on PATH isn't the one that made it, start it over."""
+    cache = build_dir / "CMakeCache.txt"
+    current = shutil.which("cmake")
+    if not cache.exists() or not current:
+        return
+    made_by = ""
+    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("CMAKE_COMMAND:"):
+            made_by = line.split("=", 1)[1].strip()
+            break
+    if not made_by:
+        return
+    same = lambda a, b: os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    if not same(made_by, current):
+        print(f"{build_dir} was made by a different CMake ({made_by}); starting it over with {current}")
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
+def _update_engine() -> None:
+    """Brings the engine checkout up to date. A plain fast-forward pull when it can; if the history was rewritten
+    upstream (a force-push) that fails, and a checkout with no changes of its own is reset to match it instead."""
+    pull = subprocess.run(["git", "-C", str(ENGINE_ROOT), "pull", "--ff-only"])
+    if pull.returncode == 0:
+        return
+    dirty = subprocess.run(["git", "-C", str(ENGINE_ROOT), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True)
+    if dirty.returncode != 0 or dirty.stdout.strip():
+        die(f"couldn't fast-forward {ENGINE_ROOT}, and it has changes of its own, so it wasn't reset. Look at it with "
+            f"`git -C {ENGINE_ROOT} status`.")
+    print("history on the server was rewritten: resetting the engine checkout to match it")
+    run(["git", "-C", str(ENGINE_ROOT), "fetch", "origin"])
+    run(["git", "-C", str(ENGINE_ROOT), "reset", "--hard", "@{u}"])
+
+
 def _build_editor() -> Path:
     editor_dir = _editor_dir()
     build_dir = editor_dir / "build"
+    _drop_foreign_cmake_cache(build_dir)
     if not (build_dir / "CMakeCache.txt").exists():
         run(["cmake", "-S", str(editor_dir), "-B", str(build_dir)])
     run(["cmake", "--build", str(build_dir), "--parallel", str(os.cpu_count() or 2)])
@@ -429,7 +468,7 @@ def _print_path_hint(bin_dir: Path, command: str) -> None:
 
 def cmd_editor(args) -> None:
     if args.editor_cmd == "update":
-        run(["git", "-C", str(ENGINE_ROOT), "pull", "--ff-only"])
+        _update_engine()
 
     if args.editor_cmd == "run":
         exe = _build_editor()

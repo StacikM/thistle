@@ -147,6 +147,50 @@ with tempfile.TemporaryDirectory() as _tmp:
     check(cli._newest(None, _old) == _old and cli._newest(_old, None) == _old, "a lone program is the one that runs")
     check(cli._newest(None, None) is None, "none found stays none")
 
+# A build folder made by another CMake is started over; one made by this CMake is left alone.
+import shutil
+with tempfile.TemporaryDirectory() as _tmp:
+    _build = Path(_tmp) / "build"
+    _build.mkdir()
+    _cmake = shutil.which("cmake") or "/usr/bin/cmake"
+    (_build / "CMakeCache.txt").write_text(f"CMAKE_COMMAND:INTERNAL={_cmake}\n", encoding="utf-8")
+    if shutil.which("cmake"):
+        cli._drop_foreign_cmake_cache(_build)
+        check(_build.exists(), "a build folder made by the CMake on PATH is kept")
+    (_build / "CMakeCache.txt").write_text("CMAKE_COMMAND:INTERNAL=/somewhere/else/cmake\n", encoding="utf-8")
+    if shutil.which("cmake"):
+        cli._drop_foreign_cmake_cache(_build)
+        check(not _build.exists(), "a build folder made by a different CMake is removed so it's configured again")
+
+# `thistle editor update` after the engine's history was rewritten (force-pushed).
+def _git(cwd, *a):
+    return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, capture_output=True, text=True)
+if shutil.which("git"):
+    with tempfile.TemporaryDirectory() as _tmp:
+        _origin, _clone = Path(_tmp) / "origin", Path(_tmp) / "clone"
+        _origin.mkdir()
+        _git(_origin, "init", "-q", "-b", "main")
+        (_origin / "f.txt").write_text("one\n")
+        _git(_origin, "add", "-A"); _git(_origin, "commit", "-q", "-m", "one")
+        (_origin / "f.txt").write_text("two\n")
+        _git(_origin, "commit", "-qam", "two")
+        _git(Path(_tmp), "clone", "-q", str(_origin), str(_clone))
+        _git(_origin, "reset", "-q", "--hard", "HEAD~1")  # rewrite: "two" is gone, "three" replaces it
+        (_origin / "f.txt").write_text("three\n")
+        _git(_origin, "commit", "-qam", "three")
+        cli.ENGINE_ROOT = _clone
+        cli._update_engine()
+        check((_clone / "f.txt").read_text().strip() == "three", "update follows a force-pushed history instead of stopping at 'Not possible to fast-forward'")
+        _git(_origin, "reset", "-q", "--hard", "HEAD~1")
+        (_origin / "f.txt").write_text("four\n")
+        _git(_origin, "commit", "-qam", "four")
+        (_clone / "f.txt").write_text("my own edit\n")
+        try:
+            cli._update_engine()
+            check(False, "update refuses to throw away a checkout's own changes")
+        except SystemExit:
+            check((_clone / "f.txt").read_text().strip() == "my own edit", "update refuses to throw away a checkout's own changes")
+
 if failures:
     print(f"{failures} check(s) failed")
     sys.exit(1)

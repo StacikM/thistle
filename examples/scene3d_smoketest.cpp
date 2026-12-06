@@ -394,6 +394,121 @@ int main() {
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
+    {
+        // Prefabs: a scene file used as a part of another, with each instance placed on its own.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "thistle_scene3d_prefab";
+        std::filesystem::create_directories(dir);
+        const std::string door_path = (dir / "door.prefab.json").generic_string(); // forward slashes: a Windows path's backslashes get escaped in JSON
+        const std::string room_path = (dir / "room.prefab.json").generic_string();
+        {
+            Scene3D door;
+            SceneEntity frame;
+            frame.name = "frame";
+            frame.kind = SceneEntity::Kind::Box;
+            frame.transform = Transform{{0, 1, 0}, quat{}, {2, 2, 0.2f}};
+            door.add(frame);
+            SceneEntity blocks;
+            blocks.name = "blocks";
+            blocks.kind = SceneEntity::Kind::Voxels;
+            blocks.voxels = std::make_shared<VoxelWorld>();
+            blocks.parent = 0;
+            door.add(blocks);
+            check(door.save(door_path), "a prefab is saved like any scene");
+            Scene3D room; // a prefab that holds two doors: nesting
+            for (float x : {-3.0f, 3.0f}) {
+                SceneEntity d;
+                d.name = "inner_door";
+                d.prefab = door_path;
+                d.transform.position = {x, 0, 0};
+                room.add(d);
+            }
+            check(room.save(room_path), "a prefab holding instances of another saves");
+        }
+        Scene3D level;
+        SceneEntity a;
+        a.name = "door_a";
+        a.prefab = door_path;
+        a.transform.position = {10, 0, 0};
+        a.set_property("locked", "true");
+        const int ia = level.add(a);
+        SceneEntity lamp;
+        lamp.name = "lamp";
+        lamp.kind = SceneEntity::Kind::PointLight;
+        level.add(lamp);
+        level.expand_prefabs();
+        check(level.entities.size() == 4 && level.entities[0].name == "door_a" && level.entities[1].name == "lamp" &&
+                  level.entities[2].from_prefab && level.entities[3].from_prefab,
+              "an instance's contents follow every real entity, and are marked as not real");
+        const int ib = level.add([&] { SceneEntity b = a; b.name = "door_b"; b.transform.position = {20, 0, 0}; return b; }());
+        level.expand_prefabs();
+        check(ib == 2 && level.entities.size() == 7 && !level.entities[2].from_prefab && level.entities[3].from_prefab,
+              "adding a real entity goes before the prefabs' contents");
+        int frame_b = -1;
+        for (size_t i = 0; i < level.entities.size(); ++i) {
+            if (level.entities[i].name == "frame" && level.entities[i].parent == ib) frame_b = static_cast<int>(i);
+        }
+        check(frame_b >= 0 && near3(level.world_transform(frame_b).position, {20, 1, 0}), "each instance's contents sit where that instance is");
+        const Bounds box = level.local_bounds(ia);
+        check(box.valid() && near(box.max.y, 2.0f, 1e-3f) && near(box.min.x, -1.0f, 1e-3f), "an instance's bounds are the box around what it holds");
+        Scene3D again;
+        const std::string text = level.to_json();
+        check(again.from_json(text) && again.entities.size() == 7, "saving writes only the real entities, and loading expands them again");
+        check(text.find("\"frame\"") == std::string::npos && text.find(door_path) != std::string::npos, "the file names the prefab, not its contents");
+        check(again.entities[0].property("locked") == "true", "an instance keeps its own properties");
+        { // editing the prefab changes every instance on the next load
+            Scene3D door;
+            door.load(door_path);
+            door.entities[0].transform.scale = {4, 2, 0.2f};
+            door.save(door_path);
+            Scene3D reloaded;
+            reloaded.from_json(text);
+            check(near(reloaded.local_bounds(0).max.x, 2.0f, 1e-3f), "...after the prefab file changes, the next load shows it");
+        }
+        level.remove(0); // the instance and its contents
+        check(level.entities.size() == 4 && level.entities[0].name == "lamp" && level.entities[1].name == "door_b" && level.entities[2].from_prefab &&
+                  level.entities[2].parent == 1,
+              "removing an instance takes its contents too");
+        Scene3D nested;
+        SceneEntity r;
+        r.name = "room";
+        r.prefab = room_path;
+        nested.add(r);
+        nested.expand_prefabs();
+        int frames = 0;
+        for (const SceneEntity& e : nested.entities) frames += e.name == "frame";
+        check(frames == 2, "a prefab inside a prefab expands too");
+        { // two copies of one prefab don't share their blocks
+            int worlds = 0;
+            const VoxelWorld* first = nullptr;
+            bool distinct = true;
+            for (const SceneEntity& e : nested.entities) {
+                if (e.kind != SceneEntity::Kind::Voxels) continue;
+                ++worlds;
+                if (first == e.voxels.get()) distinct = false;
+                first = first ? first : e.voxels.get();
+            }
+            check(worlds == 2 && distinct, "...and each instance gets its own blocks");
+        }
+        {
+            Scene3D loop;
+            SceneEntity self;
+            self.name = "me";
+            self.prefab = (dir / "loop.prefab.json").string();
+            loop.add(self);
+            loop.save(self.prefab);
+            Scene3D host;
+            check(host.load(self.prefab) && host.entities.size() < 20, "a prefab that contains itself stops expanding");
+        }
+        Scene3D missing;
+        SceneEntity m;
+        m.name = "gone";
+        m.prefab = (dir / "nothing.prefab.json").string();
+        missing.add(m);
+        missing.expand_prefabs();
+        check(missing.entities.size() == 1, "a missing prefab file leaves an empty instance, not a crash");
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
     s.remove(g); // the group and the crate under it
     check(s.entities.size() == 3 && s.find("crate") == -1 && s.find("lamp") == 0 && s.find("player_start") == 1,
           "remove() takes the children too and renumbers what's left");

@@ -284,6 +284,7 @@ int main(int argc, char** argv) {
     enum class Tool { Move, Rotate, Scale } tool = Tool::Move;
     std::string file_path;
     bool dirty = false;
+    float fps_smooth = 0.0f;
     std::string status;
     double status_time = 0.0;
     auto say = [&](const std::string& s) {
@@ -411,10 +412,11 @@ int main(int argc, char** argv) {
     };
 
     std::vector<std::string> model_files = scan("assets", {".glb", ".gltf", ".obj"});
-    std::vector<std::string> scene_files, vox_files, image_files;
+    std::vector<std::string> scene_files, vox_files, image_files, prefab_files;
     auto rescan = [&] {
         model_files = scan("assets", {".glb", ".gltf", ".obj"});
         vox_files = scan("assets", {".vox"});
+        prefab_files = scan("assets", {".prefab.json"});
         image_files = scan("assets", {".png", ".jpg", ".jpeg"});
         // Scenes live in assets/ so they ship with the game (only assets/ is
         // bundled). Also any lying right in the project folder, but not deeper:
@@ -587,7 +589,7 @@ int main(int argc, char** argv) {
         lb = scene.local_bounds(index);
         const float lift = e.kind == SceneEntity::Kind::PointLight || e.kind == SceneEntity::Kind::SpotLight ? 3.0f
                            : lb.valid() ? -lb.min.y * e.transform.scale.y : 0.0f;
-        scene.entities.back().transform.position = at + vec3{0, lift, 0};
+        scene.entities[static_cast<size_t>(index)].transform.position = at + vec3{0, lift, 0};
         selection = {index};
     };
     auto add_kind = [&](SceneEntity::Kind k) {
@@ -621,7 +623,7 @@ int main(int argc, char** argv) {
         add_entity(e);
     };
 
-    enum class Popup { None, Open, Add, AddModel, AddVox, SaveAs, Import, Context, ChangeModel, Atlas, Confirm } popup = Popup::None;
+    enum class Popup { None, Open, Add, AddModel, AddVox, AddPrefab, SaveAs, Import, Context, ChangeModel, Atlas, Confirm } popup = Popup::None;
     vec2 popup_at{};
     int context_entity = -1;
     // New/Open with unsaved changes asks first: they clear the undo history,
@@ -781,10 +783,70 @@ int main(int argc, char** argv) {
     };
 
     auto delete_selection = [&] {
-        if (selection.empty()) return;
+        if (selection.empty()) return say("nothing selected to delete (click something first)");
+        const size_t count = selection.size();
         record();
         scene.remove(selection); // all at once: removing one shifts the indices after it
         selection.clear();
+        say("deleted " + std::to_string(count) + (count == 1 ? " thing" : " things") + " (Ctrl+Z brings back)");
+    };
+    auto make_prefab = [&] {
+        std::vector<int> roots;
+        for (int r : selection_roots()) {
+            if (!scene.entities[static_cast<size_t>(r)].from_prefab) roots.push_back(r);
+        }
+        if (roots.empty()) return say("select something to make a prefab from");
+        std::string base;
+        for (char c : scene.entities[static_cast<size_t>(roots[0])].name) base += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
+        if (base.empty()) base = "prefab";
+        std::error_code ec;
+        fs::create_directories(fs::path("assets") / "prefabs", ec);
+        fs::path file;
+        for (int n = 1; n < 1000; ++n) {
+            file = fs::path("assets") / "prefabs" / (base + (n == 1 ? "" : "_" + std::to_string(n)) + ".prefab.json");
+            if (!fs::exists(file, ec)) break;
+        }
+        const Transform origin = scene.world_transform(roots[0]);
+        Scene3D prefab;
+        std::vector<int> map(scene.entities.size(), -1);
+        std::function<void(int, int)> copy = [&](int src, int parent) {
+            SceneEntity e = scene.entities[static_cast<size_t>(src)];
+            if (e.voxels) e.voxels = std::make_shared<VoxelWorld>(e.voxels->copy());
+            e.parent = parent;
+            if (parent < 0) { // placed relative to the first thing selected, so the instance's own position is where that stood
+                const Transform w = scene.world_transform(src);
+                e.transform = Transform{w.position - origin.position, w.rotation, w.scale};
+            }
+            const int dst = prefab.add(e);
+            map[static_cast<size_t>(src)] = dst;
+            for (int c : scene.children(src)) {
+                if (!scene.entities[static_cast<size_t>(c)].from_prefab) copy(c, dst);
+            }
+        };
+        for (int r : roots) copy(r, -1);
+        const std::string path = file.generic_string();
+        if (!prefab.save(path)) return say("couldn't write " + path);
+        record();
+        SceneEntity instance;
+        instance.name = unique_name(base);
+        instance.prefab = path;
+        instance.transform.position = origin.position;
+        scene.remove(roots);
+        selection = {scene.add(instance)};
+        scene.expand_prefabs();
+        rescan();
+        say("made " + path + " from " + std::to_string(roots.size()) + (roots.size() == 1 ? " thing" : " things") + "; it's an instance of it now");
+    };
+    auto add_prefab = [&](const std::string& path) {
+        record();
+        SceneEntity e;
+        e.prefab = path;
+        e.name = unique_name(fs::path(path).filename().string().substr(0, fs::path(path).filename().string().find('.')));
+        const int index = scene.add(e);
+        scene.expand_prefabs();
+        const Bounds lb = scene.local_bounds(index);
+        scene.entities[static_cast<size_t>(index)].transform.position = vec3{target.x, lb.valid() ? -lb.min.y : 0.0f, target.z};
+        selection = {index};
     };
     auto duplicate_selection = [&] {
         const std::vector<int> roots = selection_roots();
@@ -800,10 +862,11 @@ int main(int argc, char** argv) {
             const int dst = scene.add(e);
             if (parent == -2) fresh.push_back(dst);
             for (int c : scene.children(src)) {
-                if (c != dst) copy(c, dst);
+                if (c != dst && !scene.entities[static_cast<size_t>(c)].from_prefab) copy(c, dst);
             }
         };
         for (int r : roots) copy(r, -2); // -2: keep the original's parent
+        scene.expand_prefabs(); // a copied instance holds its prefab's contents again
         selection = fresh;
         say("duplicated " + std::to_string(fresh.size()) + " (move them with the gizmo)");
     };
@@ -935,8 +998,54 @@ int main(int argc, char** argv) {
         if (req.build_and_run) start_build();
     };
 
+    // Closing the window with unsaved changes asks first (the same box as New and Open).
+    bool close_confirmed = false;
+    on_quit_request([&] {
+        if (in_hub || !dirty || close_confirmed) return true;
+        confirm_text = "close the editor";
+        confirm_action = [&] {
+            close_confirmed = true;
+            quit();
+        };
+        popup = Popup::Confirm;
+        return false;
+    });
+
+    // Watches assets/ so the lists (+ Add, Open) are right without reopening them, and a prefab
+    // edited in another window (or by Build & run's tools) shows up in the level. Models and
+    // textures already in the level are not reloaded when their file changes; reopen the scene.
+    auto assets_signature = [&](bool prefabs_only) {
+        size_t h = 1469598103u;
+        std::error_code ec;
+        if (!fs::exists("assets", ec)) return h;
+        for (auto it = fs::recursive_directory_iterator("assets", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const std::string name = it->path().filename().string();
+            if (prefabs_only && (name.size() < 12 || name.compare(name.size() - 12, 12, ".prefab.json") != 0)) continue;
+            const auto t = it->last_write_time(ec).time_since_epoch().count();
+            h = h * 1099511628211u ^ std::hash<std::string>{}(name) ^ static_cast<size_t>(t) ^ static_cast<size_t>(it->file_size(ec));
+        }
+        return h;
+    };
+    size_t seen_assets = assets_signature(false), seen_prefabs = assets_signature(true);
+    double next_asset_check = now_seconds() + 2.0;
+
     app.update([&](Frame f) {
         runner.update();
+        if (!in_hub && now_seconds() >= next_asset_check) {
+            next_asset_check = now_seconds() + 2.0;
+            const size_t all = assets_signature(false);
+            if (all != seen_assets) {
+                seen_assets = all;
+                rescan();
+                if (const size_t prefabs = assets_signature(true); prefabs != seen_prefabs) {
+                    seen_prefabs = prefabs;
+                    scene.expand_prefabs();
+                    clamp_selection();
+                    say("a prefab changed on disk: instances reloaded");
+                }
+            }
+        }
         if (in_hub) {
             if (auto req = hub.update(f)) open_project(*req);
             return;
@@ -972,10 +1081,11 @@ int main(int argc, char** argv) {
                 }
                 const size_t before = scene.entities.size();
                 if (import_path(path) && scene.entities.size() > before) {
-                    const int e = static_cast<int>(scene.entities.size()) - 1;
-                    scene.entities.back().transform.position.x += offset;
+                    int e = static_cast<int>(scene.entities.size()) - 1;
+                    while (e > 0 && scene.entities[static_cast<size_t>(e)].from_prefab) --e; // the new one is the last real entity
+                    scene.entities[static_cast<size_t>(e)].transform.position.x += offset;
                     const Bounds b = scene.local_bounds(e);
-                    offset += (b.valid() ? b.size().x * scene.entities.back().transform.scale.x : 1.0f) + 0.5f;
+                    offset += (b.valid() ? b.size().x * scene.entities[static_cast<size_t>(e)].transform.scale.x : 1.0f) + 0.5f;
                 }
             }
         }
@@ -1138,6 +1248,7 @@ int main(int argc, char** argv) {
                 float best_d = no_limit;
                 for (size_t i = 0; i < scene.entities.size(); ++i) {
                     const int e = static_cast<int>(i);
+                    if (scene.entities[i].from_prefab) continue; // an instance is picked as a whole, by its own box
                     const Transform t = scene.world_transform(e);
                     const mat4 inv = inverse(t.matrix());
                     const vec3 o = inv.transform_point(ray.origin);
@@ -1404,7 +1515,9 @@ int main(int argc, char** argv) {
                 if (f.key_pressed(Key::D) && !block_mode) duplicate_selection();
                 if (f.key_pressed(Key::A)) {
                     selection.clear();
-                    for (size_t i = 0; i < scene.entities.size(); ++i) selection.push_back(static_cast<int>(i));
+                    for (size_t i = 0; i < scene.entities.size(); ++i) {
+                        if (!scene.entities[i].from_prefab) selection.push_back(static_cast<int>(i));
+                    }
                 }
                 if (f.key_pressed(Key::S)) {
                     if (shift || file_path.empty()) { popup = Popup::SaveAs; popup_at = {W * 0.5f - 160, H * 0.3f}; }
@@ -1423,11 +1536,34 @@ int main(int argc, char** argv) {
         // ------------------------------------------------------ the 3D view
         World world;
         scene.draw(world);
-        world.grid({std::round(target.x), 0.002f, std::round(target.z)}, 60.0f, 1.0f, rgba{1, 1, 1, 0.08f});
+        {
+            // The grid stays on the world's lattice and fades out with distance from what the camera orbits, so it
+            // has no edge to slide past as the camera moves, and coarsens when zoomed out (finer lines would be a haze).
+            const float step = distance < 20.0f ? 1.0f : distance < 80.0f ? 5.0f : 20.0f;
+            const float reach = std::clamp(distance * 3.0f, 60.0f, 600.0f);
+            const float piece = reach / 10.0f;
+            const float cx = std::round(target.x / step) * step, cz = std::round(target.z / step) * step;
+            const int lines = static_cast<int>(reach / step);
+            for (int i = -lines; i <= lines; ++i) {
+                const float at_x = cx + i * step, at_z = cz + i * step;
+                for (int k = -10; k < 10; ++k) {
+                    const float a0 = k * piece, a1 = (k + 1) * piece;
+                    auto fade = [&](float along, float across) {
+                        const float d = std::sqrt(along * along + across * across) / reach;
+                        return d >= 1.0f ? 0.0f : std::pow(1.0f - d, 1.5f);
+                    };
+                    const float mid = (a0 + a1) * 0.5f;
+                    const float fx = fade(mid, at_z - target.z), fz = fade(mid, at_x - target.x);
+                    if (fx > 0.01f) world.line({cx + a0, 0.002f, at_z}, {cx + a1, 0.002f, at_z}, rgba{1, 1, 1, 0.14f * fx});
+                    if (fz > 0.01f) world.line({at_x, 0.002f, cz + a0}, {at_x, 0.002f, cz + a1}, rgba{1, 1, 1, 0.14f * fz});
+                }
+            }
+        }
         world.line({-500, 0.004f, 0}, {500, 0.004f, 0}, rgba{theme::axis_x.r, theme::axis_x.g, theme::axis_x.b, 0.6f});
         world.line({0, 0.004f, -500}, {0, 0.004f, 500}, rgba{theme::axis_z.r, theme::axis_z.g, theme::axis_z.b, 0.6f});
         for (size_t i = 0; i < scene.entities.size(); ++i) {
             const SceneEntity& e = scene.entities[i];
+            if (e.from_prefab) continue;
             const Transform t = scene.world_transform(static_cast<int>(i));
             const bool selected = std::find(selection.begin(), selection.end(), static_cast<int>(i)) != selection.end();
             switch (e.kind) {
@@ -1531,13 +1667,18 @@ int main(int argc, char** argv) {
 
         // ------------------------------------------------------ widgets
         auto button = [&](const std::string& label, Rect r, bool on = false, float size = 14.0f) {
-            ButtonStyle s;
-            s.bg = on ? theme::field_active : theme::field;
-            s.bg_hover = on ? theme::field_active : theme::field_hover;
-            s.bg_press = theme::accent;
-            s.text = theme::text;
-            s.text_size = size;
-            return f.button(label, r, s) && !typing;
+            const bool hover = r.contains(m);
+            const bool held = hover && left_down;
+            rgba bg = on ? theme::field_active : theme::field;
+            if (held) bg = theme::accent;
+            else if (hover) bg = on ? rgba{theme::field_active.r + 0.06f, theme::field_active.g + 0.06f, theme::field_active.b + 0.06f, 1.0f} : theme::field_hover;
+            f.rounded_rect(r.pos, r.size, 4.0f, bg, 4);
+            float fit = size;
+            const vec2 ts = f.measure_text(label, {.size = fit});
+            if (ts.x > r.size.x - 8) fit = size * (r.size.x - 8) / ts.x;
+            const vec2 tsz = f.measure_text(label, {.size = fit});
+            f.text(label, {r.pos.x + (r.size.x - tsz.x) * 0.5f, r.pos.y + (r.size.y - fit) * 0.5f - 1.0f}, {.size = fit, .color = held ? rgb(0.1f, 0.1f, 0.1f) : theme::text});
+            return hover && left_pressed && !typing;
         };
         auto label = [&](const std::string& t, vec2 p, rgba c = theme::dim, float size = 13.0f) { f.text(t, p, {.size = size, .color = c}); };
         // A number: drag left/right to change, double-click to type.
@@ -1552,7 +1693,7 @@ int main(int argc, char** argv) {
                 typed_id.clear();
             }
             if (is_text) text_rect = r;
-            f.rect(r.pos, r.size, is_text ? theme::field_active : active_field == id ? theme::field_active : hover ? theme::field_hover : tint);
+            f.rounded_rect(r.pos, r.size, 3.0f, is_text ? theme::field_active : active_field == id ? theme::field_active : hover ? theme::field_hover : tint, 3);
             const std::string shown = is_text ? text_input() + "|" : fmt(v, decimals);
             const vec2 tsz = f.measure_text(shown, {.size = 13});
             f.text(shown, {r.pos.x + (r.size.x - tsz.x) * 0.5f, r.pos.y + (r.size.y - 13) * 0.5f - 1}, {.size = 13, .color = theme::text});
@@ -1586,7 +1727,7 @@ int main(int argc, char** argv) {
             const bool is_text = text_field == id;
             const bool hover = r.contains(m) && !popup_open;
             if (is_text) text_rect = r;
-            f.rect(r.pos, r.size, is_text ? theme::field_active : hover ? theme::field_hover : theme::field);
+            f.rounded_rect(r.pos, r.size, 3.0f, is_text ? theme::field_active : hover ? theme::field_hover : theme::field, 3);
             std::string shown = is_text ? text_input() + "|" : value;
             float size = 13.0f;
             const vec2 tsz = f.measure_text(shown, {.size = size});
@@ -1680,6 +1821,7 @@ int main(int argc, char** argv) {
             std::vector<std::pair<int, int>> rows; // entity, depth
             std::function<void(int, int)> walk = [&](int parent, int depth) {
                 for (int c : scene.children(parent)) {
+                    if (scene.entities[static_cast<size_t>(c)].from_prefab) continue; // inside an instance: the prefab's, not editable here
                     rows.push_back({c, depth});
                     if (depth < 32) walk(c, depth + 1);
                 }
@@ -1699,12 +1841,15 @@ int main(int argc, char** argv) {
                 const bool sel = std::find(selection.begin(), selection.end(), e) != selection.end();
                 const bool hov = rr.contains(m) && list.contains(m) && !popup_open;
                 if (hov) hover_row = e;
-                if (sel) f.rect(rr.pos, rr.size, rgba{theme::accent.r, theme::accent.g, theme::accent.b, 0.30f});
+                if (sel) {
+                    f.rect(rr.pos, rr.size, rgba{theme::accent.r, theme::accent.g, theme::accent.b, 0.26f});
+                    f.rect(rr.pos, {3, rr.size.y}, theme::accent);
+                }
                 else if (hov) f.rect(rr.pos, rr.size, rgba{1, 1, 1, 0.05f});
                 const SceneEntity& ent = scene.entities[static_cast<size_t>(e)];
                 const float ix = 14 + depth * 14.0f;
                 label(ent.name.empty() ? "(unnamed)" : ent.name, {ix, y + 5}, sel ? white : theme::text, 13);
-                const std::string k = kind_label(ent.kind);
+                const std::string k = ent.prefab.empty() ? kind_label(ent.kind) : "Prefab";
                 const vec2 ksz = f.measure_text(k, {.size = 11});
                 label(k, {LEFT - ksz.x - 10, y + 7}, theme::faint, 11);
             }
@@ -1777,10 +1922,41 @@ int main(int argc, char** argv) {
         // ------------------------------------------------------ inspector
         const float px = W - RIGHT + 12, pw = RIGHT - 24;
         f.rect({W - RIGHT, TOP}, {RIGHT, H - TOP - BOTTOM}, theme::panel);
+        f.rect({LEFT - 1, TOP}, {1, H - TOP - BOTTOM}, theme::divider);
+        f.rect({W - RIGHT, TOP}, {1, H - TOP - BOTTOM}, theme::divider);
+        f.rect({0, TOP - 1}, {W, 1}, theme::divider);
+        {
+            // Viewport overlays: how the world is turned (click-free), and a line of what's in view.
+            const float shown_fps = 1.0f / std::max(f.dt, 1e-4f);
+            fps_smooth = fps_smooth <= 0.0f ? shown_fps : fps_smooth + (shown_fps - fps_smooth) * 0.05f;
+            int real = 0;
+            for (const SceneEntity& e : scene.entities) real += e.from_prefab ? 0 : 1;
+            const std::string stats = std::to_string(static_cast<int>(std::round(fps_smooth))) + " fps   " + std::to_string(real) + " things   " +
+                                      std::to_string(selection.size()) + " selected   " + fmt(distance, 1) + " m from the view's center";
+            const vec2 ssz = f.measure_text(stats, {.size = 12});
+            f.rounded_rect({view.pos.x + 8, view.pos.y + 8}, {ssz.x + 16, 22}, 4.0f, rgba{0, 0, 0, 0.45f}, 4);
+            f.text(stats, {view.pos.x + 16, view.pos.y + 12}, {.size = 12, .color = rgba{1, 1, 1, 0.8f}});
+            const vec2 c{view.pos.x + view.size.x - 56.0f, view.pos.y + 56.0f};
+            f.circle(c, 44.0f, rgba{0, 0, 0, 0.30f});
+            const vec3 r = camera.rotation.right(), u = camera.rotation.up(), fwd = camera.rotation.forward();
+            struct Axis { vec3 dir; rgba color; const char* name; };
+            Axis axes[3] = {{{1, 0, 0}, theme::axis_x, "X"}, {{0, 1, 0}, theme::axis_y, "Y"}, {{0, 0, 1}, theme::axis_z, "Z"}};
+            std::sort(axes, axes + 3, [&](const Axis& a, const Axis& b) { return dot(a.dir, fwd) > dot(b.dir, fwd); }); // far ones first
+            for (const Axis& a : axes) {
+                const vec2 tip = c + vec2{dot(a.dir, r), -dot(a.dir, u)} * 30.0f;
+                const vec2 tail = c - vec2{dot(a.dir, r), -dot(a.dir, u)} * 30.0f;
+                const float near_ness = 0.55f + 0.45f * (-dot(a.dir, fwd));
+                f.circle(tail, 4.0f, rgba{a.color.r, a.color.g, a.color.b, 0.35f});
+                f.line(c, tip, rgba{a.color.r, a.color.g, a.color.b, near_ness}, 2.5f);
+                f.circle(tip, 8.5f, rgba{a.color.r, a.color.g, a.color.b, near_ness});
+                f.text(a.name, {tip.x - 4.0f, tip.y - 7.0f}, {.size = 12, .color = rgb(0.08f, 0.08f, 0.08f)});
+            }
+        }
         float y = TOP + 10;
         auto heading = [&](const std::string& t) {
-            label(t, {px, y}, theme::accent, 13);
-            y += 22;
+            f.rect({px - 12, y - 6}, {pw + 24, 1}, theme::divider);
+            label(t, {px, y + 2}, theme::accent, 13);
+            y += 26;
         };
         auto vec_row = [&](const std::string& id, const std::string& name, vec3& v, float speed, int decimals) {
             label(name, {px, y + 4}, theme::dim, 12);
@@ -1962,7 +2138,7 @@ int main(int argc, char** argv) {
         } else if (selection.size() == 1) {
             const int e = selection[0];
             SceneEntity& ent = scene.entities[static_cast<size_t>(e)];
-            label(kind_label(ent.kind), {px, y}, theme::accent, 14);
+            label(ent.prefab.empty() ? kind_label(ent.kind) : "Prefab", {px, y}, theme::accent, 14);
             y += 24;
             label("Name", {px, y + 4}, theme::dim, 12);
             text_box("name", Rect{{px + 62, y}, {pw - 62, 24}}, ent.name, [&, e](const std::string& s) {
@@ -1989,6 +2165,20 @@ int main(int argc, char** argv) {
                 label(ent.kind == SceneEntity::Kind::Model ? "Tint" : "Color", {px, y + 4}, theme::dim, 12);
                 color_row("color", px + 62, y, pw - 62, ent.color);
                 y += 30;
+            }
+            if (!ent.prefab.empty()) {
+                heading("Prefab");
+                label(fs::path(ent.prefab).filename().string(), {px, y}, theme::dim, 12);
+                y += 20;
+                label("Position, rotation, scale and properties are this", {px, y}, theme::faint, 11);
+                y += 16;
+                label("instance's own; the rest comes from the file.", {px, y}, theme::faint, 11);
+                y += 22;
+                const std::string path = ent.prefab;
+                if (button("Edit the prefab", Rect{{px, y}, {pw, 28}}, false, 13)) {
+                    unless_unsaved("open the prefab", [&, path] { open_file(path); });
+                }
+                y += 38;
             }
             if (ent.kind == SceneEntity::Kind::Model) {
                 label("File", {px, y + 4}, theme::dim, 12);
@@ -2199,7 +2389,11 @@ int main(int argc, char** argv) {
                 case Popup::Add:
                     title = "Add";
                     items = {"Box", "Sphere", "Cylinder", "Cone", "Plane", "Point light", "Spot light", "Trigger volume", "Spawn point", "Empty (group)",
-                             "Blocks (voxels)", "Model...", "Voxel model (.vox)..."};
+                             "Blocks (voxels)", "Model...", "Voxel model (.vox)...", "Prefab..."};
+                    break;
+                case Popup::AddPrefab:
+                    title = prefab_files.empty() ? "No prefabs yet (select things, right-click: Make prefab)" : "Prefabs in assets/";
+                    items = prefab_files;
                     break;
                 case Popup::AddVox:
                     title = vox_files.empty() ? "No .vox files in assets/" : "MagicaVoxel files in assets/";
@@ -2217,7 +2411,7 @@ int main(int argc, char** argv) {
                     break;
                 case Popup::Context:
                     title = context_entity >= 0 && context_entity < static_cast<int>(scene.entities.size()) ? scene.entities[static_cast<size_t>(context_entity)].name : "";
-                    items = {"Rename", "Duplicate", "Delete", "Unparent", "Frame (F)"};
+                    items = {"Rename", "Duplicate", "Make prefab", "Delete", "Unparent", "Frame (F)"};
                     break;
                 default: break;
             }
@@ -2317,7 +2511,10 @@ int main(int argc, char** argv) {
                         if (chosen < 10) add_kind(kinds[chosen]);
                         else if (chosen == 10) new_block_object();
                         else if (chosen == 11) { popup = Popup::AddModel; popup_at = at; }
-                        else { popup = Popup::AddVox; popup_at = at; }
+                        else if (chosen == 12) { popup = Popup::AddVox; popup_at = at; }
+                        else { popup = Popup::AddPrefab; popup_at = at; }
+                    } else if (was == Popup::AddPrefab) {
+                        add_prefab(item);
                     } else if (was == Popup::AddModel) {
                         add_model(item);
                     } else if (was == Popup::AddVox) {
@@ -2341,6 +2538,8 @@ int main(int argc, char** argv) {
                             };
                         } else if (item == "Duplicate") {
                             duplicate_selection();
+                        } else if (item == "Make prefab") {
+                            make_prefab();
                         } else if (item == "Delete") {
                             delete_selection();
                         } else if (item == "Unparent") {
