@@ -1,6 +1,19 @@
+<div align="center">
+
+<img src="site/assets/favicon.svg" alt="Thistle logo" width="128">
+
 # Thistle
 
 **A small, simple, cross-platform C++ game engine for 2D and 3D games — built almost entirely by an AI, and held to a "did you actually run it?" bar the whole way.**
+
+[![CI](https://img.shields.io/github/actions/workflow/status/StacikM/thistle/ci.yml?branch=main&label=CI&logo=github)](https://github.com/StacikM/thistle/actions/workflows/ci.yml)
+[![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-5865F2)](#platforms-whats-actually-been-verified)
+[![made with](https://img.shields.io/badge/made%20with-C%2B%2B20-00599C?logo=cplusplus&logoColor=white)](include/thistle.hpp)
+[![license](https://img.shields.io/github/license/StacikM/thistle?color=0a7bbb)](LICENSE)
+[![stars](https://img.shields.io/github/stars/StacikM/thistle?style=flat&logo=github&color=f28c2e)](https://github.com/StacikM/thistle/stargazers)
+[![docs](https://img.shields.io/badge/docs-thistle.stacik.dev-6bbf59)](https://thistle.stacik.dev/)
+
+</div>
 
 <p align="center">
   <img src="site/assets/forest.jpg" alt="forest_demo: 10,000 instanced trees with sun shadows and fog" width="32%">
@@ -142,10 +155,10 @@ There's also the older "minor 3D" mode on `Frame` (`camera3d`, `cube`, `sphere3d
 
 | Platform | Graphics backend | Status |
 |---|---|---|
-| **macOS** | Metal | 2D engine, StoreKit and the CLI have had the most real use here — the engine was written on a Mac. **The 3D renderer has not been run on a Mac yet.** |
+| **macOS** | Metal | 2D engine, StoreKit and the CLI have had the most real use here — the engine was written on a Mac. The 3D templates and the editor were run by the owner on a MacBook (M2) and reported working; the 3D demos and post-processing haven't been run there. |
 | **Windows** | D3D11 | The 3D demos, the 3D templates and the editor were run by the owner on Windows 11 with an RTX 4070 Super and reported working. |
 | **Linux** | OpenGL (GLCore) | Every 3D feature was run and screenshotted under Xvfb with Mesa's software renderer (llvmpipe) — not a GPU driver. |
-| **iOS** | Metal | Supported by the engine (only a Mac can build for it). Not built in CI, and the 3D renderer hasn't been seen on Metal. See [building.md](docs/building.md). |
+| **iOS** | Metal | Supported by the engine (only a Mac can build for it). Not built in CI, and 3D hasn't been run on an iPhone or iPad. See [building.md](docs/building.md). |
 | **Android** | GLES3 | Builds, links and packages into a real APK with no Gradle. **Rendering isn't verified working yet** — see [android.md](docs/android.md). |
 | **Web** | GLES3 | In principle. Nobody has tried it. |
 
@@ -154,7 +167,7 @@ CI builds the engine, the examples, the editor and the templates on real **macOS
 ### Which OS should I develop on?
 
 - **Making a 2D game:** macOS is the most-used, but all three desktop OSes are supported and tested in CI.
-- **Making a 3D game:** use **Windows** for now — it's where `thistle::three` has been run on a real GPU.
+- **Making a 3D game:** Windows or macOS — the 3D templates and the editor have been run on a real GPU on both (D3D11 and Metal). Windows has had more of it: the demos were run there too.
 - **Shipping to iOS:** you need a Mac.
 
 ## Install
@@ -284,7 +297,7 @@ Coming from GDevelop? [docs/from-gdevelop.md](docs/from-gdevelop.md) translates 
 
 ## Documentation
 
-All of it lives in [`docs/`](docs/) (and as a website built from the same files by [`site/build.py`](site/build.py)). Each doc is written for the person about to use the feature, and ends with what has and hasn't been verified.
+All of it lives in [`docs/`](docs/) (and at [thistle.stacik.dev](https://thistle.stacik.dev/), a website built from the same files by [`site/build.py`](site/build.py)). Each doc is written for the person about to use the feature, and ends with what has and hasn't been verified.
 
 | Getting started | Engine | Tools & platforms |
 |---|---|---|
@@ -364,7 +377,7 @@ Know this before you invest a week in it:
 
 - **It is not Unreal.** It's not even close. Lighting is classic — a sun with shadows, point and spot lights, sky-colored ambient. PBR applies to materials that ask for it and to glTF models. There are no environment reflections, no global illumination and no material editor.
 - **The editor places things and paints blocks.** It doesn't script, animate or build a game for you.
-- **The 3D renderer hasn't been run on a Mac, a phone or the web yet.**
+- **The 3D renderer hasn't been run on a phone or the web yet**, and on a Mac only the templates and the editor have been.
 - **Android rendering isn't verified**, and the web build is untested.
 - **In-app purchases are StoreKit only** (iOS / macOS) — read [iap.md](docs/iap.md)'s verification section before you assume a purchase has ever gone through.
 - **The networking layer is TCP client/server** with a deliberately limited scope — read [networking.md](docs/networking.md)'s scope section before you plan a game around it.

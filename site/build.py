@@ -259,7 +259,7 @@ thistle new mygame &amp;&amp; cd mygame &amp;&amp; thistle run</code></pre>
 <section class="section about">
   <h2>Built by AI, on purpose</h2>
   <p>Almost every line was written by Claude, directed and checked by a human who ran things on real hardware and pushed back when something was hand-wavy. The rule the project holds itself to: <strong>"compiles" and "works" are different words.</strong> Every doc says which of its claims were run on real hardware and which are only built, and CI builds and tests on macOS, Windows and Linux.</p>
-  <p>Where things stand today: the 3D side has been run on Windows with a real GPU (Direct3D 11) and on Linux's software renderer, and not yet on a Mac. Android builds into an APK, but rendering there isn't verified. The docs are blunt about both.</p>
+  <p>Where things stand today: the 3D side has been run on Windows with a real GPU (Direct3D 11) on a Mac with Metal (the templates and the editor), and on Linux's software renderer. Android builds into an APK, but rendering there isn't verified. The docs are blunt about both.</p>
 </section>
 """
 
