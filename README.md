@@ -21,9 +21,18 @@
   <img src="site/assets/editor.png" alt="The Thistle Editor, a 3D level editor drawn with the engine itself" width="32%">
 </p>
 
+**macOS / Linux:**
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/StacikM/thistle/main/install.sh | bash
 thistle new mygame --template fps && cd mygame && thistle run
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/StacikM/thistle/main/install.ps1 | iex
+thistle new mygame --template fps; cd mygame; thistle run
 ```
 
 Two commands, and you're walking around a playable first-person game whose whole source is one ~200-line `main.cpp` you can read in a sitting.
@@ -202,7 +211,15 @@ chmod +x ~/.thistle/tools/thistle-cli/thistle.py
 
 ### Windows
 
-Download [`install.bat`](install.bat) and run it. Same defaults (`%USERPROFILE%\.thistle`, `%USERPROFILE%\.local\bin`), same environment variables. It writes a small `thistle.bat` wrapper instead of a symlink, so it needs neither Developer Mode nor an admin prompt. There's no one-line web installer for Windows yet.
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/StacikM/thistle/main/install.ps1 | iex
+```
+
+It clones the engine to `%USERPROFILE%\.thistle`, writes a small `thistle.bat` wrapper to `%USERPROFILE%\.local\bin` (no symlink, so no Developer Mode or admin prompt needed), and adds that folder to your user `PATH`. Same `THISTLE_HOME` / `THISTLE_BIN_DIR` overrides as the Mac/Linux script. Running it again updates.
+
+Rather read it first? Download [`install.ps1`](install.ps1) and run `.\install.ps1`, or use [`install.bat`](install.bat) from Command Prompt, which does the same but prints the `PATH` command for you to run instead of changing `PATH` itself.
 
 ## Your first game
 

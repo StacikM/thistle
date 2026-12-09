@@ -223,7 +223,7 @@ LANDING = """
       <div class="install-head">Install and make a game <button class="copy" data-copy-target="install-code">Copy</button></div>
 <pre id="install-code"><code>curl -fsSL https://raw.githubusercontent.com/StacikM/thistle/main/install.sh | bash
 thistle new mygame &amp;&amp; cd mygame &amp;&amp; thistle run</code></pre>
-      <div class="install-note">On Windows, download <a href="__REPO__/blob/main/install.bat">install.bat</a> and run it locally.</div>
+      <div class="install-note">On Windows, in PowerShell: <code>irm https://raw.githubusercontent.com/StacikM/thistle/main/install.ps1 | iex</code></div>
     </div>
   </div>
   <div class="hero-shot"><img src="assets/editor.png" alt="The Thistle Editor with a level open" width="1440" height="860"></div>
