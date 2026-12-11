@@ -71,7 +71,7 @@ int main() {
         auto names = pak_files(pak);
         check(names.size() == 3, "lists all three files");
         std::string text;
-        check(read_asset_text("assets/notes.txt", text) && text.compare(0, secret.size(), secret) == 0 && text.size() == 4000 + secret.size(),
+        check(detail::read_file_text("assets/notes.txt", text) && text.compare(0, secret.size(), secret) == 0 && text.size() == 4000 + secret.size(),
               "read_asset_text returns the original text");
         std::vector<unsigned char> noise_back;
         check(detail::read_file_bytes("assets/noise.bin", noise_back) && noise_back.size() == 20000, "incompressible file round-trips");
@@ -94,7 +94,7 @@ int main() {
         check(!mount_pak(pak, PakKey::random(), &err), "a key instead of the password is refused");
         check(mount_pak(pak, PakKey::from_password("correct horse"), &err), "right password mounts");
         std::string text;
-        check(read_asset_text("assets/notes.txt", text) && text.compare(0, secret.size(), secret) == 0, "reads through the password pak");
+        check(detail::read_file_text("assets/notes.txt", text) && text.compare(0, secret.size(), secret) == 0, "reads through the password pak");
         unmount_pak(pak);
     }
 
@@ -183,8 +183,8 @@ int main() {
         check(write_pak((dir / "patch1.pak").string(), patch_files, {}), "patch1");
         check(mount_default_paks({}, dir.string()) == 2, "mounts the base and the patch");
         std::string text;
-        check(read_asset_text("assets/notes.txt", text) && text == "patched notes", "the patch wins for a file in both");
-        check(read_asset_text("assets/new.txt", text) && text == "only in the patch", "a file only in the patch is found");
+        check(detail::read_file_text("assets/notes.txt", text) && text == "patched notes", "the patch wins for a file in both");
+        check(detail::read_file_text("assets/new.txt", text) && text == "only in the patch", "a file only in the patch is found");
         std::vector<unsigned char> bin;
         check(detail::read_file_bytes("assets/noise.bin", bin) && bin.size() == 20000, "a file only in the base still comes from it");
         unmount_pak((dir / "patch1.pak").string());
