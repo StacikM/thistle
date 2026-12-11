@@ -213,14 +213,104 @@ ma_vfs_callbacks g_android_ma_vfs = {
 ma_resource_manager g_android_ma_resource_manager;
 #endif
 
-// stb_image only knows fopen(); on Android that means reading the asset into
-// memory ourselves first. Everywhere else this is just stbi_load().
+#if !defined(__ANDROID__)
+// --- pak-aware audio file access ------------------------------------------
+// miniaudio opens sounds by path. This VFS answers from a mounted pak when the pak has the file (the whole
+// file is decrypted into memory, so a streamed song costs its size in RAM while it plays) and otherwise
+// hands the open to miniaudio's own file access, so loose files behave exactly as before.
+struct PakVfsFile {
+    bool memory = false;
+    std::vector<unsigned char> data;
+    size_t pos = 0;
+    ma_vfs_file inner = nullptr;
+};
+ma_default_vfs g_default_vfs;
+
+ma_result pak_vfs_open(ma_vfs*, const char* filePath, ma_uint32 openMode, ma_vfs_file* pFile) {
+    auto file = std::make_unique<PakVfsFile>();
+    if ((openMode & MA_OPEN_MODE_WRITE) == 0 && detail::pak_read(filePath, file->data)) {
+        file->memory = true;
+    } else {
+        const ma_result r = ma_vfs_open(&g_default_vfs, filePath, openMode, &file->inner);
+        if (r != MA_SUCCESS) return r;
+    }
+    *pFile = reinterpret_cast<ma_vfs_file>(file.release());
+    return MA_SUCCESS;
+}
+ma_result pak_vfs_open_w(ma_vfs*, const wchar_t* filePath, ma_uint32 openMode, ma_vfs_file* pFile) {
+    auto file = std::make_unique<PakVfsFile>();
+    const ma_result r = ma_vfs_open_w(&g_default_vfs, filePath, openMode, &file->inner);
+    if (r != MA_SUCCESS) return r;
+    *pFile = reinterpret_cast<ma_vfs_file>(file.release());
+    return MA_SUCCESS;
+}
+ma_result pak_vfs_close(ma_vfs*, ma_vfs_file file) {
+    std::unique_ptr<PakVfsFile> f(reinterpret_cast<PakVfsFile*>(file));
+    return f->memory ? MA_SUCCESS : ma_vfs_close(&g_default_vfs, f->inner);
+}
+ma_result pak_vfs_read(ma_vfs*, ma_vfs_file file, void* dst, size_t size, size_t* pRead) {
+    auto* f = reinterpret_cast<PakVfsFile*>(file);
+    if (!f->memory) return ma_vfs_read(&g_default_vfs, f->inner, dst, size, pRead);
+    const size_t n = std::min(size, f->data.size() - f->pos);
+    if (n) std::memcpy(dst, f->data.data() + f->pos, n);
+    f->pos += n;
+    if (pRead) *pRead = n;
+    return (n == 0 && size > 0) ? MA_AT_END : MA_SUCCESS;
+}
+ma_result pak_vfs_write(ma_vfs*, ma_vfs_file file, const void* src, size_t size, size_t* pWritten) {
+    auto* f = reinterpret_cast<PakVfsFile*>(file);
+    return f->memory ? MA_NOT_IMPLEMENTED : ma_vfs_write(&g_default_vfs, f->inner, src, size, pWritten);
+}
+ma_result pak_vfs_seek(ma_vfs*, ma_vfs_file file, ma_int64 offset, ma_seek_origin origin) {
+    auto* f = reinterpret_cast<PakVfsFile*>(file);
+    if (!f->memory) return ma_vfs_seek(&g_default_vfs, f->inner, offset, origin);
+    const ma_int64 base = origin == ma_seek_origin_start ? 0
+                          : origin == ma_seek_origin_end ? static_cast<ma_int64>(f->data.size())
+                                                         : static_cast<ma_int64>(f->pos);
+    const ma_int64 target = base + offset;
+    if (target < 0 || target > static_cast<ma_int64>(f->data.size())) return MA_BAD_SEEK;
+    f->pos = static_cast<size_t>(target);
+    return MA_SUCCESS;
+}
+ma_result pak_vfs_tell(ma_vfs*, ma_vfs_file file, ma_int64* pCursor) {
+    auto* f = reinterpret_cast<PakVfsFile*>(file);
+    if (!f->memory) return ma_vfs_tell(&g_default_vfs, f->inner, pCursor);
+    if (pCursor) *pCursor = static_cast<ma_int64>(f->pos);
+    return MA_SUCCESS;
+}
+ma_result pak_vfs_info(ma_vfs*, ma_vfs_file file, ma_file_info* pInfo) {
+    auto* f = reinterpret_cast<PakVfsFile*>(file);
+    if (!f->memory) return ma_vfs_info(&g_default_vfs, f->inner, pInfo);
+    if (pInfo) pInfo->sizeInBytes = f->data.size();
+    return MA_SUCCESS;
+}
+ma_vfs_callbacks g_pak_ma_vfs = {pak_vfs_open, pak_vfs_open_w, pak_vfs_close, pak_vfs_read,
+                                 pak_vfs_write, pak_vfs_seek, pak_vfs_tell, pak_vfs_info};
+ma_resource_manager g_pak_ma_resource_manager;
+
+// Reads a font from a pak into a buffer fontstash owns; loose fonts go through fontstash's own file loading.
+int pak_fons_add_font(FONScontext* fons, const std::string& path) {
+    std::vector<unsigned char> bytes;
+    if (!detail::pak_read(path, bytes)) return fonsAddFont(fons, "font", path.c_str());
+    unsigned char* data = static_cast<unsigned char*>(std::malloc(bytes.size()));
+    if (!data) return FONS_INVALID;
+    std::memcpy(data, bytes.data(), bytes.size());
+    return fonsAddFontMem(fons, "font", data, static_cast<int>(bytes.size()), 1);
+}
+#endif
+
+// stb_image only knows fopen(); on Android that means reading the asset into memory ourselves first.
+// Elsewhere a mounted pak is asked first, then the file on disk.
 unsigned char* thistle_stbi_load(const std::string& path, int* w, int* h, int* channels, int req_comp) {
 #if defined(__ANDROID__)
     std::vector<unsigned char> bytes;
     if (!android_read_asset(path, bytes)) return nullptr;
     return stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), w, h, channels, req_comp);
 #else
+    std::vector<unsigned char> bytes;
+    if (detail::pak_read(path, bytes)) {
+        return stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), w, h, channels, req_comp);
+    }
     return stbi_load(path.c_str(), w, h, channels, req_comp);
 #endif
 }
@@ -234,6 +324,11 @@ bool thistle_read_text_asset(const std::string& path, std::string& out) {
     out.assign(bytes.begin(), bytes.end());
     return true;
 #else
+    std::vector<unsigned char> bytes;
+    if (detail::pak_read(path, bytes)) {
+        out.assign(bytes.begin(), bytes.end());
+        return true;
+    }
     std::ifstream file(path);
     if (!file) return false;
     std::stringstream buf;
@@ -501,7 +596,19 @@ void init_cb() {
     }
     if (audio_ok) {
 #else
-    if (ma_engine_init(nullptr, &g_state->audio) == MA_SUCCESS) {
+    // Same idea as on Android: every sound opens through a VFS, here one that looks in mounted paks first.
+    bool audio_ok = ma_default_vfs_init(&g_default_vfs, nullptr) == MA_SUCCESS;
+    if (audio_ok) {
+        ma_resource_manager_config rm_config = ma_resource_manager_config_init();
+        rm_config.pVFS = reinterpret_cast<ma_vfs*>(&g_pak_ma_vfs);
+        audio_ok = ma_resource_manager_init(&rm_config, &g_pak_ma_resource_manager) == MA_SUCCESS;
+    }
+    if (audio_ok) {
+        ma_engine_config engine_config = ma_engine_config_init();
+        engine_config.pResourceManager = &g_pak_ma_resource_manager;
+        audio_ok = ma_engine_init(&engine_config, &g_state->audio) == MA_SUCCESS;
+    }
+    if (audio_ok) {
 #endif
         g_state->audio_ready = true;
         if (ma_sound_group_init(&g_state->audio, 0, nullptr, &g_state->sfx_group) == MA_SUCCESS) {
@@ -532,7 +639,7 @@ void init_cb() {
 #if defined(__ANDROID__)
             const int fid = android_fons_add_font(g_state->fons, g_state->font_paths[i]);
 #else
-            const int fid = fonsAddFont(g_state->fons, "font", g_state->font_paths[i].c_str());
+            const int fid = pak_fons_add_font(g_state->fons, g_state->font_paths[i]);
 #endif
             g_state->font_ids[i] = fid;
             if (fid == FONS_INVALID) {
@@ -1764,10 +1871,10 @@ bool save_scene(const Node& root, const std::string& path) {
 }
 
 std::unique_ptr<Node> load_scene(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) { log_warn("load_scene: could not open " + path); return nullptr; }
+    std::string text;
+    if (!thistle_read_text_asset(path, text)) { log_warn("load_scene: could not open " + path); return nullptr; }
     nlohmann::json j;
-    try { j = nlohmann::json::parse(in); } catch (...) { log_warn("load_scene: invalid JSON " + path); return nullptr; }
+    try { j = nlohmann::json::parse(text); } catch (...) { log_warn("load_scene: invalid JSON " + path); return nullptr; }
     std::unordered_map<std::string, Texture> tex_cache;
     std::unordered_map<std::string, Mesh> mesh_cache;
     return node_from_json(j, tex_cache, mesh_cache);
@@ -3146,7 +3253,7 @@ Font load_font(const std::string& path) {
 #if defined(__ANDROID__)
         fid = android_fons_add_font(g_state->fons, path);
 #else
-        fid = fonsAddFont(g_state->fons, "font", path.c_str());
+        fid = pak_fons_add_font(g_state->fons, path);
 #endif
         if (fid == FONS_INVALID) {
             log_warn("load_font: could not load \"" + path + "\" - text using it will not draw");
@@ -3549,7 +3656,7 @@ int App::run() {
     unsigned char* icon_px = nullptr;
     int iw = 0, ih = 0, ic = 0;
     if (!g_state->config.icon.empty()) {
-        icon_px = stbi_load(g_state->config.icon.c_str(), &iw, &ih, &ic, 4);
+        icon_px = thistle_stbi_load(g_state->config.icon, &iw, &ih, &ic, 4);
     }
 
     sapp_desc d = {};
@@ -3596,6 +3703,7 @@ bool read_file_bytes(const std::string& path, std::vector<unsigned char>& out) {
 #if defined(__ANDROID__)
     return android_read_asset(path, out);
 #else
+    if (pak_read(path, out)) return true;
     std::ifstream file(path, std::ios::binary);
     if (!file) return false;
     out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());

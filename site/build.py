@@ -35,7 +35,7 @@ NAV = [
     ("Start here", ["README", "learn-by-example", "cli", "building", "from-gdevelop"]),
     ("2D", ["drawing", "ui-and-scenes", "input-and-audio", "physics"]),
     ("3D", ["3d", "scene3d", "voxels", "animation", "physics3d", "unity-import"]),
-    ("Multiplayer and platforms", ["networking", "dedicated-servers", "platform-and-networking", "iap", "android", "crash-handler"]),
+    ("Multiplayer and platforms", ["networking", "dedicated-servers", "pak", "platform-and-networking", "iap", "android", "crash-handler"]),
 ]
 SHORT_TITLES = {
     "README": "Overview",
@@ -52,6 +52,7 @@ SHORT_TITLES = {
     "platform-and-networking": "Saving, HTTP, platform",
     "networking": "Realtime networking",
     "dedicated-servers": "Dedicated servers",
+    "pak": "Pak files",
     "iap": "In-app purchases",
     "crash-handler": "Crash reporting",
     "from-gdevelop": "Coming from GDevelop",

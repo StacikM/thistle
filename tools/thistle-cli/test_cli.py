@@ -191,6 +191,59 @@ if shutil.which("git"):
         except SystemExit:
             check((_clone / "f.txt").read_text().strip() == "my own edit", "update refuses to throw away a checkout's own changes")
 
+# pak init, and migrate: an older project (made here by taking a fresh one apart) is brought up to date
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    if not succeeded(thistle("new", "old", "--at", str(root / "old"), cwd=root), "new for the migrate checks"):
+        sys.exit(1)
+    old = root / "old"
+    r = thistle("pak", "init", cwd=old)
+    succeeded(r, "pak init succeeds")
+    key = (old / "pak.key").read_text(encoding="utf-8").strip()
+    check(len(key) == 64 and all(c in "0123456789abcdef" for c in key), "pak.key is 64 hex digits")
+    check("pak.key" in (old / ".gitignore").read_text(encoding="utf-8").splitlines(), "pak.key is in .gitignore")
+    r = thistle("pak", "init", cwd=old)
+    check(r.returncode != 0 and (old / "pak.key").read_text(encoding="utf-8").strip() == key, "pak init won't replace a key without --force")
+    r = thistle("pak", cwd=old)
+    check(r.returncode != 0 and "thistle build --release" in r.stdout + r.stderr, "pak before a build says to build first")
+
+    # make it look like a project from before paks
+    cmake = old / "CMakeLists.txt"
+    text = cmake.read_text(encoding="utf-8")
+    start = text.index("# The key the shipped assets.pak")
+    end = text.index("# Optional engine modules")
+    text = text[:start] + text[end:]
+    text = "\n".join(l for l in text.split("\n") if "THISTLE_PAK_DEFINES" not in l)
+    cmake.write_text(text, encoding="utf-8")
+    main = old / "src" / "main.cpp"
+    main.write_text("\n".join(l for l in main.read_text(encoding="utf-8").split("\n") if "mount_default_paks" not in l), encoding="utf-8")
+    (old / ".gitignore").write_text("build/\n", encoding="utf-8")
+    proj = json.loads((old / "thistle.json").read_text(encoding="utf-8"))
+    proj.pop("project_format", None)
+    (old / "thistle.json").write_text(json.dumps(proj), encoding="utf-8")
+    before = cmake.read_text(encoding="utf-8")
+
+    r = thistle("migrate", "--dry-run", cwd=old)
+    check(r.returncode == 0 and "would change" in r.stdout and cmake.read_text(encoding="utf-8") == before, "migrate --dry-run reports and changes nothing")
+    r = thistle("migrate", cwd=old)
+    succeeded(r, "migrate succeeds")
+    check("THISTLE_PAK_DEFINES" in cmake.read_text(encoding="utf-8"), "migrate puts the key block back in CMakeLists.txt")
+    check("target_compile_definitions(old PRIVATE ${THISTLE_PAK_DEFINES})" in cmake.read_text(encoding="utf-8"), "and defines it on the game")
+    check("mount_default_paks(embedded_pak_key());" in main.read_text(encoding="utf-8"), "migrate adds the mount call to main.cpp")
+    gitignore = (old / ".gitignore").read_text(encoding="utf-8").splitlines()
+    check("pak.key" in gitignore and "Builds/" in gitignore, "and the .gitignore entries")
+    check(json.loads((old / "thistle.json").read_text(encoding="utf-8")).get("project_format") == 2, "and records the project format")
+    check(any((old / ".thistle-migrate-backup").rglob("CMakeLists.txt")), "the old CMakeLists.txt was backed up first")
+    after = cmake.read_text(encoding="utf-8") + main.read_text(encoding="utf-8")
+    r = thistle("migrate", cwd=old)
+    check(r.returncode == 0 and "nothing to migrate" in r.stdout and cmake.read_text(encoding="utf-8") + main.read_text(encoding="utf-8") == after,
+          "migrating again changes nothing")
+
+    # a main.cpp the tool can't safely edit is reported, not guessed at
+    main.write_text("#include <thistle.hpp>\nint main() { thistle::App app({.title = \"x\"}); app.run(); }\n", encoding="utf-8")
+    r = thistle("migrate", cwd=old)
+    check("by hand" in r.stdout and "mount_default_paks" in r.stdout, "an unusual main.cpp is reported with the line to add")
+
 if failures:
     print(f"{failures} check(s) failed")
     sys.exit(1)

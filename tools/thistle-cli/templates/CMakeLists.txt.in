@@ -14,6 +14,16 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/thistle.json" THISTLE_PROJECT_JSON)
 string(JSON THISTLE_PROJECT_VERSION GET "${THISTLE_PROJECT_JSON}" version)
 
+# The key the shipped assets.pak is encrypted with, when `thistle pak init` made one (pak.key, which stays out of git).
+# It's baked into the program (THISTLE_PAK_KEY_HEX, read by thistle::embedded_pak_key()): that keeps people from
+# opening the pak by double-clicking it, nothing more. docs/pak.md says what is and isn't protected.
+set(THISTLE_PAK_DEFINES "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pak.key")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/pak.key")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/pak.key" _thistle_pak_key LIMIT_COUNT 1)
+    set(THISTLE_PAK_DEFINES "THISTLE_PAK_KEY_HEX=\"${_thistle_pak_key}\"")
+endif()
+
 # Optional engine modules (`thistle modules` lists them; `thistle enable
 # physics3d` turns one on). Read before the engine is added, so it builds
 # with them. A module missing from thistle.json is off.
@@ -52,6 +62,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/server.cpp")
     add_executable({{name}}-server src/server.cpp)
     target_link_libraries({{name}}-server PRIVATE thistle_server)
     target_include_directories({{name}}-server PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_definitions({{name}}-server PRIVATE ${THISTLE_PAK_DEFINES})
     thistle_bundle_assets({{name}}-server "${CMAKE_CURRENT_SOURCE_DIR}/assets")
     thistle_stage({{name}}-server SERVER)
 endif()
@@ -67,6 +78,7 @@ endif()
 
 target_link_libraries({{name}} PRIVATE thistle)
 target_include_directories({{name}} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions({{name}} PRIVATE ${THISTLE_PAK_DEFINES})
 
 # Gets assets/ next to the built executable on every platform — see the
 # function's definition (and why it exists) in the engine's own CMakeLists.txt.

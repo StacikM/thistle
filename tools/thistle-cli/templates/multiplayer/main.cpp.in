@@ -65,6 +65,7 @@ struct Other {
 
 int main() {
     App app{{.title = "{{name}} v" + std::string(GAME_VERSION), .width = 1280, .height = 720, .save_name = "{{name}}"}};
+    mount_default_paks(embedded_pak_key()); // the shipped assets.pak, if there is one; loose files otherwise
     load_font("assets/fonts/inter-regular.ttf");
     net_register_class("Player", [] { return std::make_unique<Player>(); });
 
