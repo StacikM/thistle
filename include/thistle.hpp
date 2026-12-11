@@ -278,6 +278,17 @@ std::vector<std::string> pak_files(const std::string& path);
 // True if some mounted pak has this asset.
 bool pak_has(const std::string& asset_path);
 
+// The key a game's own build baked in: the project's CMake defines THISTLE_PAK_KEY_HEX from pak.key
+// (`thistle pak init` makes it), so `mount_default_paks(embedded_pak_key())` opens the pak `thistle pak` made.
+// Without that define it's the empty key, which is what an unencrypted pak and a development run want.
+inline PakKey embedded_pak_key() {
+#ifdef THISTLE_PAK_KEY_HEX
+    return PakKey::from_hex(THISTLE_PAK_KEY_HEX);
+#else
+    return {};
+#endif
+}
+
 struct PakFile {
     std::string path;   // as loaders will ask for it: "assets/..." with forward slashes
     std::string source; // the file on disk to read it from

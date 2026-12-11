@@ -22,6 +22,7 @@ using namespace thistle::three;
 
 int main(int argc, char** argv) {
     DedicatedServer server({.port = default_port, .tick_rate = 30, .name = "{{name}} server"}, argc, argv);
+    mount_default_paks(embedded_pak_key()); // this server's own assets.pak, if `thistle pak` made one
     // How fast a player may move, in meters a second; faster, and the move
     // is refused and they're put back. A setting of this game's own, in
     // server.json.

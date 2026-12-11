@@ -19,6 +19,11 @@ Commands:
     thistle modules                  list the optional engine modules, and which are on
     thistle enable MODULE            turn one on for this project (e.g. physics3d)
     thistle disable MODULE           turn it back off
+    thistle pak init                 make this project's pak key (pak.key; never commit it)
+    thistle pak [--password-env VAR] pack the built game's assets into assets.pak next to it
+    thistle pak --patch N --only FILE...   a patch pak that replaces single files of assets.pak
+    thistle pak list|verify|unpack   look inside, check, or open a pak
+    thistle migrate [--dry-run]      bring an older project up to what `thistle new` makes now
     thistle editor install           build tools/thistle-editor, put `thistle-editor` on PATH
     thistle editor update            pull the latest engine source, then rebuild+reinstall the editor
     thistle editor run               build (if needed) and run the editor without installing it
@@ -626,6 +631,336 @@ def cmd_disable(args) -> None:
     _set_module(args, False)
 
 
+# --- pak -------------------------------------------------------------------
+# Assets ship as one pak next to the game instead of as loose files (docs/pak.md). The packing itself is
+# thistle_pak, a small C++ program built from the engine's own sources, so the format has one implementation.
+
+PAK_KEY_FILE = "pak.key"
+
+
+def _pak_tool() -> Path:
+    build_dir = ENGINE_ROOT / "tools" / "thistle-pak" / "build"
+    _drop_foreign_cmake_cache(build_dir)
+    if not (build_dir / "CMakeCache.txt").exists():
+        run(["cmake", "-S", str(ENGINE_ROOT), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release",
+             "-DTHISTLE_SERVER_ONLY=ON", "-DTHISTLE_BUILD_SMOKETEST=OFF", *_configure_speedups()])
+    run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", str(os.cpu_count() or 2),
+         "--target", "thistle_pak"])
+    exe = _find_executable(build_dir, "thistle_pak", "Release")
+    if not exe:
+        die("built thistle_pak but couldn't find it — check the build output above")
+    return exe
+
+
+def _ensure_gitignored(root: Path, *entries: str) -> None:
+    path = root / ".gitignore"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    have = {line.strip() for line in text.splitlines()}
+    missing = [e for e in entries if e not in have]
+    if missing:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        path.write_text(text + "\n".join(missing) + "\n", encoding="utf-8")
+
+
+def _pak_init(root: Path, force: bool) -> None:
+    import secrets
+    key_path = root / PAK_KEY_FILE
+    if key_path.exists() and not force:
+        die(f"{PAK_KEY_FILE} already exists. Replacing it makes every pak built with the old key unreadable by a "
+            "game built with the new one; if that's what you want, run this again with --force")
+    key_path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
+    _ensure_gitignored(root, PAK_KEY_FILE)
+    proj = read_project(root)
+    proj["pak"] = True
+    write_project(root, proj)
+    print(f"made {PAK_KEY_FILE} and added it to .gitignore")
+    print("next: `thistle build --release`, then `thistle pak`. The key is built into the game, so it has to exist before")
+    print("the build; back it up, because without it you can't rebuild a game that opens paks you've already shipped.")
+    print("This keeps people from opening assets.pak with a tool or double-click. It does not stop someone who runs the")
+    print("game from getting the key out of it: for assets that must not leak, use a password the game gets from your")
+    print("server (docs/pak.md).")
+
+
+def _loose_after_pack(folder: Path) -> int:
+    """Deletes everything in `folder` except _DONOTPAK files, then empty folders. Returns how many files stayed."""
+    kept = 0
+    for p in sorted(folder.rglob("*"), reverse=True):
+        if p.is_file():
+            if p.stem.endswith("_DONOTPAK"):
+                kept += 1
+            else:
+                p.unlink()
+        elif p.is_dir() and not any(p.iterdir()):
+            p.rmdir()
+    return kept
+
+
+def _pak_key_args(args, root: Path, allow_project_key: bool = True) -> list:
+    if getattr(args, "no_encryption", False):
+        return ["--none"]
+    if getattr(args, "password", None):
+        return ["--password", args.password]
+    if getattr(args, "password_env", None):
+        return ["--password-env", args.password_env]
+    if getattr(args, "key_file", None):
+        return ["--key-file", str(Path(args.key_file).resolve())]
+    if allow_project_key and (root / PAK_KEY_FILE).exists():
+        return ["--key-file", str(root / PAK_KEY_FILE)]
+    return ["--none"]
+
+
+def _pak_target(args, root: Path, proj: dict) -> Path:
+    if getattr(args, "file", None):
+        return Path(args.file).resolve()
+    return _staged_root(root, proj) / "assets.pak"
+
+
+def cmd_pak(args) -> None:
+    root = find_project_root(Path.cwd())
+    proj = read_project(root)
+    action = args.pak_cmd or "pack"
+    if action == "init":
+        _pak_init(root, args.force)
+        return
+    if action in ("list", "verify", "unpack"):
+        target = _pak_target(args, root, proj)
+        if not target.exists():
+            die(f"{target} doesn't exist (name the pak: thistle pak {action} FILE)")
+        cmd = [str(_pak_tool()), action, str(target), *_pak_key_args(args, root)]
+        if action == "unpack":
+            cmd += ["--out", args.out]
+        run(cmd)
+        return
+
+    # pack
+    stage = _staged_root(root, proj)
+    assets = root / "assets"
+    if not assets.is_dir():
+        die("this project has no assets/ folder to pack")
+    exe = _newest(_find_executable(stage, proj["name"], "Release"))
+    if not exe:
+        die(f"no built game in {stage}. Run `thistle build --release` first: the pak goes next to the game, and the game "
+            "has to be built after pak.key exists, because that's when the key goes into it")
+    key_args = _pak_key_args(args, root)
+    if key_args[0] == "--key-file" and not getattr(args, "key_file", None) and exe.stat().st_mtime < (root / PAK_KEY_FILE).stat().st_mtime:
+        die(f"{exe.name} was built before {PAK_KEY_FILE} was made or changed, so it doesn't have the key and couldn't open "
+            "this pak. Run `thistle build --release` again, then `thistle pak`")
+    tool = str(_pak_tool())
+
+    if args.patch:
+        if not args.only:
+            die("--patch needs --only FILE... : the files (under assets/) this patch replaces or adds")
+        with __import__("tempfile").TemporaryDirectory() as tmp:
+            for f in args.only:
+                src = (root / f) if (root / f).exists() else (assets / f)
+                if not src.is_file():
+                    die(f"{f}: no such file under the project or its assets/")
+                rel = src.resolve().relative_to(root.resolve())
+                if rel.parts[0] != "assets":
+                    die(f"{f} isn't under assets/")
+                dst = Path(tmp) / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            run([tool, "pack", "--root", tmp, "--out", str(stage / f"patch{args.patch}.pak"), *key_args])
+        print(f"patch{args.patch}.pak goes next to assets.pak; files in it win over the same files in assets.pak, "
+              "and a later patch wins over an earlier one")
+        return
+
+    run([tool, "pack", "--root", str(root), "--out", str(stage / "assets.pak"), *key_args])
+    kept = _loose_after_pack(stage / "assets") if (stage / "assets").is_dir() else 0
+    print(f"{stage / 'assets.pak'} is what ships. The loose assets/ copies next to the game were removed"
+          + (f", except {kept} _DONOTPAK file(s)" if kept else "") + "; your project's own assets/ is untouched.")
+    # The dedicated server gets a pak of its own, in its own folder. It's the same assets, with the same key, since the
+    # server is built with it too; a password pak is the player's business, so the server's is left unencrypted.
+    server_dir = stage / "Server"
+    if server_dir.is_dir() and (root / "src" / "server.cpp").exists():
+        server_key = key_args if key_args[0] == "--key-file" else ["--none"]
+        run([tool, "pack", "--root", str(root), "--out", str(server_dir / "assets.pak"), *server_key])
+        if (server_dir / "assets").is_dir():
+            _loose_after_pack(server_dir / "assets")
+    print("note: the next `thistle build` copies loose assets/ next to the game again (they lose to the pak, but ship")
+    print("only the pak). Build, then pack, then zip the folder.")
+
+
+# --- migrate ---------------------------------------------------------------
+# Brings a project made by an older `thistle new` up to what the current one makes. Every step looks for what it
+# adds first, so running it twice changes nothing the second time; what it changes is copied to
+# .thistle-migrate-backup/ first. A file it can't safely edit by machine (your own code in an unusual shape) is
+# reported with the exact lines to add, never guessed at.
+
+PROJECT_FORMAT = 2
+
+_PAK_CMAKE_BLOCK = """# The key the shipped assets.pak is encrypted with, when `thistle pak init` made one (pak.key, which stays out of git).
+# It's baked into the program (THISTLE_PAK_KEY_HEX, read by thistle::embedded_pak_key()): that keeps people from
+# opening the pak by double-clicking it, nothing more. docs/pak.md says what is and isn't protected.
+set(THISTLE_PAK_DEFINES "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pak.key")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/pak.key")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/pak.key" _thistle_pak_key LIMIT_COUNT 1)
+    set(THISTLE_PAK_DEFINES "THISTLE_PAK_KEY_HEX=\\"${_thistle_pak_key}\\"")
+endif()
+
+"""
+
+_MODULES_CMAKE_BLOCK = """# Optional engine modules (`thistle modules`; `thistle enable physics3d`), read before the engine is added.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/thistle.json")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/thistle.json" THISTLE_PROJECT_JSON)
+string(JSON THISTLE_PHYSICS3D ERROR_VARIABLE _thistle_no_physics3d GET "${THISTLE_PROJECT_JSON}" modules physics3d)
+if(_thistle_no_physics3d)
+    set(THISTLE_PHYSICS3D OFF)
+endif()
+string(JSON THISTLE_DEBUG_UI ERROR_VARIABLE _thistle_no_debug_ui GET "${THISTLE_PROJECT_JSON}" modules debug_ui)
+if(_thistle_no_debug_ui)
+    set(THISTLE_DEBUG_UI OFF)
+endif()
+
+"""
+
+
+def _first_line_index(lines: list, pattern: str) -> int:
+    rx = re.compile(pattern)
+    for i, line in enumerate(lines):
+        if rx.search(line):
+            return i
+    return -1
+
+
+def _migrate_cmake(text: str, name: str, has_server_cpp: bool):
+    """Returns (new text, what changed, what the user must do by hand)."""
+    changed, manual = [], []
+    lines = text.split("\n")
+
+    if "THISTLE_PHYSICS3D" not in text:
+        i = _first_line_index(lines, r"^\s*add_subdirectory\(")
+        if i >= 0:
+            lines[i:i] = _MODULES_CMAKE_BLOCK.rstrip("\n").split("\n") + [""]
+            changed.append("CMakeLists.txt: reads the optional modules from thistle.json")
+        else:
+            manual.append("CMakeLists.txt: no add_subdirectory(engine) found, so the modules block (see docs/modules.md) wasn't added")
+
+    if "THISTLE_PAK_DEFINES" not in "\n".join(lines):
+        i = _first_line_index(lines, r"^\s*add_subdirectory\(")
+        if i >= 0:
+            lines[i:i] = _PAK_CMAKE_BLOCK.rstrip("\n").split("\n") + [""]
+            changed.append("CMakeLists.txt: bakes pak.key into the game when there is one")
+            link_rx = re.compile(r"^(\s*)target_link_libraries\((\S+)\s+PRIVATE\s+(thistle|thistle_server)\)\s*$")
+            out = []
+            for line in lines:
+                out.append(line)
+                m = link_rx.match(line)
+                if m:
+                    out.append(f"{m.group(1)}target_compile_definitions({m.group(2)} PRIVATE ${{THISTLE_PAK_DEFINES}})")
+            lines = out
+        else:
+            manual.append("CMakeLists.txt: add the pak.key block from the engine's templates/CMakeLists.txt.in")
+
+    joined = "\n".join(lines)
+    if has_server_cpp and "THISTLE_SERVER_ONLY" not in joined:
+        i = _first_line_index(lines, rf"^\s*add_executable\({re.escape(name)}[\s)]")
+        if i >= 0:
+            lines[i:i] = SERVER_CMAKE_LINES.replace("NAME", name).split("\n") + [""]
+            changed.append("CMakeLists.txt: builds src/server.cpp as a dedicated server")
+        else:
+            manual.append("CMakeLists.txt: add the server lines before your game's add_executable():\n" + SERVER_CMAKE_LINES.replace("NAME", name))
+    joined = "\n".join(lines)
+    if "thistle_stage(" not in joined:
+        i = _first_line_index(lines, rf"^\s*thistle_bundle_assets\({re.escape(name)}\s")
+        if i >= 0:
+            lines.insert(i + 1, f"thistle_stage({name} GAME)")
+            changed.append("CMakeLists.txt: puts the built game in Builds/<platform>/" + name + "/")
+        else:
+            manual.append(f"CMakeLists.txt: add `thistle_stage({name} GAME)` after thistle_bundle_assets() to get the Builds/ folder")
+    return "\n".join(lines), changed, manual
+
+
+def _migrate_source(text: str, ctor: str, label: str):
+    """Adds the mount call after the line that constructs the App (or DedicatedServer)."""
+    if "mount_default_paks" in text:
+        return text, [], []
+    rx = re.compile(rf"^(\s*)(?:thistle::)?{ctor}\s+\w+\s*[\{{(].*[\}})];\s*$", re.M)
+    m = rx.search(text)
+    prefix = "" if re.search(r"using\s+namespace\s+thistle\s*;", text) else "thistle::"
+    call = f"mount_default_paks({prefix}embedded_pak_key());" if prefix == "" else f"thistle::mount_default_paks(thistle::embedded_pak_key());"
+    if not m:
+        return text, [], [f"{label}: right after you create the {ctor}, add: {call}"]
+    comment = " // the shipped assets.pak, if there is one; loose files otherwise"
+    new = text[:m.end()] + "\n" + m.group(1) + call + comment + text[m.end():]
+    return new, [f"{label}: opens assets.pak at start"], []
+
+
+def cmd_migrate(args) -> None:
+    root = find_project_root(Path.cwd())
+    proj = read_project(root)
+    name = proj["name"]
+    changes, manual = [], []
+    edits = {}  # path -> new text
+
+    cmake = root / "CMakeLists.txt"
+    if cmake.exists():
+        old = cmake.read_text(encoding="utf-8")
+        new, c, m = _migrate_cmake(old, name, (root / "src" / "server.cpp").exists())
+        changes += c
+        manual += m
+        if new != old:
+            edits[cmake] = new
+    else:
+        manual.append("no CMakeLists.txt: `thistle init` makes one")
+
+    for rel, ctor in (("src/main.cpp", "App"), ("src/server.cpp", "DedicatedServer")):
+        path = root / rel
+        if path.exists():
+            old = path.read_text(encoding="utf-8")
+            new, c, m = _migrate_source(old, ctor, rel)
+            changes += c
+            manual += m
+            if new != old:
+                edits[path] = new
+
+    gi = root / ".gitignore"
+    gi_old = gi.read_text(encoding="utf-8") if gi.exists() else ""
+    wanted = ["build/", "build-server/", "Builds/", PAK_KEY_FILE, ".thistle-migrate-backup/"]
+    gi_have = {line.strip() for line in gi_old.splitlines()}
+    gi_missing = [w for w in wanted if w not in gi_have]
+    if gi_missing:
+        changes.append(".gitignore: adds " + ", ".join(gi_missing))
+        edits[gi] = gi_old + ("" if not gi_old or gi_old.endswith("\n") else "\n") + "\n".join(gi_missing) + "\n"
+
+    if proj.get("project_format") != PROJECT_FORMAT:
+        changes.append(f"thistle.json: project_format {PROJECT_FORMAT}")
+
+    engine_dir = re.search(r'set\(THISTLE_DIR\s+"([^"]+)"', cmake.read_text(encoding="utf-8")) if cmake.exists() else None
+    if engine_dir:
+        resolved = engine_dir.group(1).replace("${CMAKE_CURRENT_SOURCE_DIR}", str(root))
+        if not (Path(resolved) / "CMakeLists.txt").exists():
+            manual.append(f"CMakeLists.txt: THISTLE_DIR points at {engine_dir.group(1)}, where there's no engine. Pass "
+                          "-DTHISTLE_DIR=<engine folder> or fix the line (`thistle` here lives in " + str(ENGINE_ROOT) + ")")
+
+    if not changes and not manual:
+        print("nothing to migrate: this project is already current")
+        return
+    for c in changes:
+        print(("would change: " if args.dry_run else "changed: ") + c)
+    for m in manual:
+        print("by hand: " + m)
+    if args.dry_run:
+        print("(dry run: nothing was written)")
+        return
+    if edits:
+        backup = root / ".thistle-migrate-backup" / __import__("time").strftime("%Y%m%d-%H%M%S")
+        for path, new in edits.items():
+            if path.exists():
+                dst = backup / path.relative_to(root)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dst)
+            path.write_text(new, encoding="utf-8")
+        print(f"the files it changed were copied to {backup} first")
+    if proj.get("project_format") != PROJECT_FORMAT:
+        proj["project_format"] = PROJECT_FORMAT
+        write_project(root, proj)
+    print("next: `thistle build` to check it still builds")
+
+
 # --- main --------------------------------------------------------------
 
 def main() -> None:
@@ -704,6 +1039,31 @@ def main() -> None:
     p_disable = sub.add_parser("disable", help="turn an optional engine module off")
     p_disable.add_argument("module")
     p_disable.set_defaults(func=cmd_disable)
+
+    p_pak = sub.add_parser("pak", help="pack the built game's assets into an encrypted assets.pak (see docs/pak.md)")
+    p_pak.set_defaults(func=cmd_pak, pak_cmd=None)
+    def _pak_opts(p, files=False):
+        p.add_argument("--password", help="encrypt with a password the game must be given at runtime (visible to other programs on this machine: prefer --password-env)")
+        p.add_argument("--password-env", metavar="VAR", help="the password is in this environment variable")
+        p.add_argument("--key-file", metavar="FILE", help="use this key file instead of pak.key")
+        p.add_argument("--no-encryption", action="store_true", help="compress and checksum only")
+        if files:
+            p.add_argument("file", nargs="?", help="the pak (default: the built game's assets.pak)")
+    _pak_opts(p_pak)
+    p_pak.add_argument("--patch", type=int, metavar="N", help="make patchN.pak instead of assets.pak: it overrides single files (needs --only)")
+    p_pak.add_argument("--only", nargs="+", metavar="FILE", help="with --patch: the files, under assets/, that go in the patch")
+    psub = p_pak.add_subparsers(dest="pak_cmd")
+    p_pinit = psub.add_parser("init", help="make pak.key, the key built into the game, and add it to .gitignore")
+    p_pinit.add_argument("--force", action="store_true", help="replace an existing pak.key")
+    for action, text in (("list", "list the files in a pak"), ("verify", "decrypt and check every file in a pak"), ("unpack", "write a pak's files to a folder")):
+        pp = psub.add_parser(action, help=text)
+        _pak_opts(pp, files=True)
+        if action == "unpack":
+            pp.add_argument("--out", required=True, metavar="DIR")
+
+    p_migrate = sub.add_parser("migrate", help="update an older project's CMakeLists.txt, main.cpp and .gitignore to what `thistle new` makes now")
+    p_migrate.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
+    p_migrate.set_defaults(func=cmd_migrate)
 
     p_editor = sub.add_parser("editor", help="install/update/run the Thistle Editor (tools/thistle-editor)")
     esub = p_editor.add_subparsers(dest="editor_cmd", required=True)
