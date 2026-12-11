@@ -4,7 +4,7 @@
 //   thistle_post_demo [classic|pbr] [post] [bloom] [occlusion] [frames=N]
 //
 // With no arguments it shows everything on. Keys: 1 toggles PBR, 2 post,
-// 3 bloom, 4 occlusion culling. A row of metal spheres (roughness 0 to 1)
+// 3 bloom, 4 occlusion culling, 5 ambient occlusion. A row of metal spheres (roughness 0 to 1)
 // above a row of plastic ones, a bright lamp (bloom), five spheres that
 // get simpler with distance, and a wall hiding two crates. frames=N quits
 // after N frames, printing the render stats, so it can run unattended.
@@ -18,7 +18,7 @@ using namespace thistle;
 using namespace thistle::three;
 
 int main(int argc, char** argv) {
-    bool pbr = true, post = true, bloom = true, occlusion = true;
+    bool pbr = true, post = true, bloom = true, occlusion = true, ssao = true;
     int frames = 0;
     bool any = false;
     for (int i = 1; i < argc; ++i) {
@@ -26,11 +26,12 @@ int main(int argc, char** argv) {
         else if (!std::strncmp(argv[i], "frames=", 7)) frames = std::atoi(argv[i] + 7);
     }
     if (argc > 1) {
-        post = bloom = occlusion = false;
+        post = bloom = occlusion = ssao = false;
         for (int i = 1; i < argc; ++i) {
             if (!std::strcmp(argv[i], "post")) post = true;
             if (!std::strcmp(argv[i], "bloom")) post = bloom = true;
             if (!std::strcmp(argv[i], "occlusion")) occlusion = true;
+            if (!std::strcmp(argv[i], "ssao")) post = ssao = true;
         }
     }
     (void)any;
@@ -101,8 +102,10 @@ int main(int argc, char** argv) {
         if (f.key_pressed(Key::Num2)) post = !post;
         if (f.key_pressed(Key::Num3)) bloom = !bloom;
         if (f.key_pressed(Key::Num4)) occlusion = !occlusion;
+        if (f.key_pressed(Key::Num5)) ssao = !ssao;
         world.post.enabled = post;
         world.post.bloom = bloom;
+        world.post.ssao = ssao;
         world.occlusion_culling = occlusion;
         for (int i = 0; i < 5; ++i) {
             Material m = Material{.color = rgb(0.95f, 0.78f, 0.35f)};
@@ -127,7 +130,7 @@ int main(int argc, char** argv) {
         world.draw(crate, Transform(vec3{6.5f, 0.5f, -6.0f}));
         world.draw(crate, Transform(vec3{7.5f, 0.5f, -9.0f}));
         world.render(f, camera);
-        f.text("1 pbr  2 post  3 bloom  4 occlusion", {16, 16}, {.size = 20});
+        f.text("1 pbr  2 post  3 bloom  4 occlusion  5 ssao", {16, 16}, {.size = 20});
         if (++frame == frames) {
             const RenderStats st = render_stats();
             std::printf("stats: draws=%d tris=%d culled=%d occluded=%d lod_swaps=%d\n", st.draw_calls, st.triangles, st.culled,

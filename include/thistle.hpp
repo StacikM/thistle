@@ -2290,6 +2290,7 @@ private:
 //
 //   world.post.enabled = true;     // ACES tonemapping, exposure 1
 //   world.post.bloom = true;       // bright things glow
+//   world.post.ssao = true;        // soft contact shadows in creases
 //   world.post.exposure = 0.8f;    // darker overall
 //
 // Needs a GPU that can draw into 16-bit float images (every desktop GPU can;
@@ -2309,6 +2310,9 @@ struct PostSettings {
     float bloom_threshold = 1.0f; // only light brighter than this glows (1 = brighter than white)
     float bloom_intensity = 0.3f; // how strong the glow is when added back
     float bloom_radius = 1.0f;    // 0.5 = tight, 2 = wide
+    bool ssao = false;            // darken creases and where things meet (ambient occlusion, from depth)
+    float ssao_radius = 0.6f;     // how far, in world units, something can be and still shade a point
+    float ssao_intensity = 1.0f;  // 0 = none, 2 = heavy
 };
 
 // A 3D scene. Settings (sun, sky, ambient) stay until you change them; draw

@@ -6,6 +6,8 @@
 // white survives. Every pass here decodes to linear light, works, and (for
 // the composite) encodes again.
 
+@ctype mat4 thistle::three::mat4
+
 @vs post_vs
 layout(binding=0) uniform post_vs_params {
     vec4 flags; // x = 1 where texture row 0 is the top (D3D11, Metal), 0 on OpenGL
@@ -99,12 +101,104 @@ void main() {
 }
 @end
 
+// Ambient occlusion from the depth image the scene was drawn with: every
+// pixel looks at a ring of neighbours, and the ones that sit in front of its
+// surface (inside `radius` world units) darken it. Positions are rebuilt in
+// world space from depth, so the radius means the same near and far. The
+// normal comes from the neighbouring depths, not from the scene, which is
+// why this needs no extra geometry pass.
+@fs ssao_fs
+layout(binding=1) uniform ssao_params {
+    mat4 inv_view_proj; // OpenGL-convention clip space, whatever the backend
+    vec4 texel;         // xy = size of one depth texel in uv, z = 1 where texture row 0 is the top
+    vec4 shape;         // x = radius in world units, y = intensity, z = pixel radius at distance 1, w = bias
+};
+@image_sample_type depth_tex unfilterable_float
+layout(binding=0) uniform texture2D depth_tex;
+@sampler_type depth_smp nonfiltering
+layout(binding=0) uniform sampler depth_smp;
+
+in vec2 v_uv;
+out vec4 frag_color;
+
+float depth_at(vec2 uv) { return texelFetch(sampler2D(depth_tex, depth_smp), ivec2(uv / texel.xy), 0).r; }
+
+vec3 world_at(vec2 uv, float d) {
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, texel.z > 0.5 ? 1.0 - uv.y * 2.0 : uv.y * 2.0 - 1.0);
+    vec4 w = inv_view_proj * vec4(ndc, d * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+
+void main() {
+    float d = depth_at(v_uv);
+    if (d >= 0.99999) { frag_color = vec4(1.0); return; } // sky
+    vec3 p = world_at(v_uv, d);
+    vec2 o = texel.xy;
+    // The flatter-looking neighbour on each axis, so a silhouette edge doesn't give a wild normal.
+    float dxp = depth_at(v_uv + vec2(o.x, 0.0)), dxn = depth_at(v_uv - vec2(o.x, 0.0));
+    float dyp = depth_at(v_uv + vec2(0.0, o.y)), dyn = depth_at(v_uv - vec2(0.0, o.y));
+    vec3 ddx = abs(dxp - d) < abs(dxn - d) ? world_at(v_uv + vec2(o.x, 0.0), dxp) - p : p - world_at(v_uv - vec2(o.x, 0.0), dxn);
+    vec3 ddy = abs(dyp - d) < abs(dyn - d) ? world_at(v_uv + vec2(0.0, o.y), dyp) - p : p - world_at(v_uv - vec2(0.0, o.y), dyn);
+    vec3 n = normalize(cross(ddx, ddy));
+    vec3 to_cam = normalize((inv_view_proj * vec4(0.0, 0.0, -1.0, 1.0)).xyz / (inv_view_proj * vec4(0.0, 0.0, -1.0, 1.0)).w - p);
+    if (dot(n, to_cam) < 0.0) n = -n;
+
+    float radius = shape.x;
+    float dist = length(p - (inv_view_proj * vec4(0.0, 0.0, -1.0, 1.0)).xyz / (inv_view_proj * vec4(0.0, 0.0, -1.0, 1.0)).w);
+    float px = clamp(shape.z * radius / max(dist, 0.01), 2.0, 64.0); // screen radius in pixels
+    float angle0 = hash(gl_FragCoord.xy) * 6.2831853;
+    float occ = 0.0;
+    const int N = 12;
+    for (int i = 0; i < N; ++i) {
+        float t = (float(i) + 0.5) / float(N);
+        float a = angle0 + float(i) * 2.399963; // golden angle
+        vec2 off = vec2(cos(a), sin(a)) * (px * (0.2 + 0.8 * t)) * o;
+        vec2 uv = v_uv + off;
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) continue;
+        float sd = depth_at(uv);
+        if (sd >= 0.99999) continue;
+        vec3 v = world_at(uv, sd) - p;
+        float len = length(v);
+        float above = (dot(v, n) - 0.01 * dist) / max(len, 1e-4) - shape.w; // slack grows with distance: depth is coarser far away
+        float range = 1.0 - clamp(len / radius, 0.0, 1.0); // far-off geometry doesn't count
+        occ += clamp(above * 2.0, 0.0, 1.0) * range;
+    }
+    frag_color = vec4(vec3(clamp(1.0 - shape.y * occ / float(N) * 4.0, 0.0, 1.0)), 1.0);
+}
+@end
+
+// Smooths the noise the random ring leaves, without crossing depth edges.
+@fs ssao_blur_fs
+layout(binding=1) uniform ssao_blur_params {
+    vec4 texel; // xy = size of one texel in uv
+};
+@image_sample_type ao_tex unfilterable_float
+layout(binding=0) uniform texture2D ao_tex;
+@sampler_type ao_smp nonfiltering
+layout(binding=0) uniform sampler ao_smp;
+
+in vec2 v_uv;
+out vec4 frag_color;
+
+void main() {
+    float sum = 0.0;
+    for (int y = -2; y <= 1; ++y)
+        for (int x = -2; x <= 1; ++x)
+            sum += texelFetch(sampler2D(ao_tex, ao_smp), clamp(ivec2(v_uv / texel.xy) + ivec2(x, y), ivec2(0), ivec2(1.0 / texel.xy) - 1), 0).r;
+    frag_color = vec4(vec3(sum / 16.0), 1.0);
+}
+@end
+
 @fs post_composite_fs
 layout(binding=1) uniform post_composite_params {
     vec4 grade; // x = exposure, y = tonemap (0 none, 1 Reinhard, 2 ACES), z = bloom intensity, w = bloom on (0/1)
+    vec4 extra; // x = ambient occlusion on (0/1)
 };
 layout(binding=0) uniform texture2D scene_tex;
 layout(binding=1) uniform texture2D bloom_tex;
+layout(binding=2) uniform texture2D ssao_tex;
 layout(binding=0) uniform sampler post_smp;
 
 in vec2 v_uv;
@@ -120,6 +214,7 @@ void main() {
     if (grade.w > 0.5) {
         c += texture(sampler2D(bloom_tex, post_smp), v_uv).rgb * grade.z;
     }
+    if (extra.x > 0.5) c *= texture(sampler2D(ssao_tex, post_smp), v_uv).r;
     c *= grade.x;
     if (grade.y > 1.5) {
         c = aces(c);
@@ -135,4 +230,6 @@ void main() {
 @program bloom_prefilter post_vs bloom_prefilter_fs
 @program bloom_down post_vs bloom_down_fs
 @program bloom_up post_vs bloom_up_fs
+@program ssao post_vs ssao_fs
+@program ssao_blur post_vs ssao_blur_fs
 @program post_composite post_vs post_composite_fs
