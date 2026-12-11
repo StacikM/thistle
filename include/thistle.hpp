@@ -234,6 +234,67 @@ void reload_texture(Texture tex);
 // reach them, and this reads them through the asset manager.
 bool read_asset_text(const std::string& path, std::string& out);
 
+// --- pak files -----------------------------------------------------------
+// A pak is one file holding a game's assets, compressed, and optionally
+// encrypted. Mount it and every loader in the engine (load_texture, load_model, Scene3D, sounds,
+// fonts, read_asset_text...) finds what's in it under the same "assets/..." paths it would have
+// used as loose files; a file that isn't in a mounted pak is read from disk as usual. Paks mounted
+// later win over earlier ones, so a patch pak can replace single files of the base pak.
+//
+// Be clear about what this protects. A key built into the game's own program only keeps people
+// from opening the pak by double-clicking it: anyone who can run your game can in principle pull
+// the key out of it and decrypt everything. A password the game gets at runtime, from your server
+// after an account check, is real protection for as long as the player doesn't have the password.
+// Nothing stops a player who is allowed to see the assets from saving them once they're loaded.
+// See docs/pak.md.
+//
+// Assets whose file name ends in _DONOTPAK (login_DONOTPAK.png) are never packed: `thistle pak`
+// leaves them as loose files, for a screen you show before the password is known.
+struct PakKey {
+    enum class Kind { None, Bytes, Password };
+    Kind kind = Kind::None;
+    unsigned char bytes[32] = {};
+    std::string password;
+
+    static PakKey from_bytes(const unsigned char (&key)[32]);
+    static PakKey from_hex(const std::string& hex); // 64 hex digits; an invalid string gives Kind::None
+    static PakKey from_password(const std::string& password);
+    static PakKey random();                          // a fresh random key, to keep in a file
+    std::string to_hex() const;
+};
+
+// Opens a pak and puts it in front of the loose files (and of the paks mounted before it). Returns
+// false, and says why in `error`, if the file isn't there or isn't a pak, or the key or password is
+// wrong, or the pak is damaged. A pak made without encryption ignores the key.
+bool mount_pak(const std::string& path, const PakKey& key = {}, std::string* error = nullptr);
+void unmount_pak(const std::string& path);
+bool pak_mounted(const std::string& path);
+// Mounts "assets.pak" and then "patch1.pak", "patch2.pak"... (in name order) from `dir`, the way a
+// shipped game has them. Missing ones are skipped silently, which is what a game run from loose files
+// during development wants; one that's there but won't open is logged. Returns how many it mounted.
+int mount_default_paks(const PakKey& key = {}, const std::string& dir = "");
+// Every file inside the mounted pak `path`, as the paths loaders use ("assets/models/tree.glb").
+std::vector<std::string> pak_files(const std::string& path);
+// True if some mounted pak has this asset.
+bool pak_has(const std::string& asset_path);
+
+struct PakFile {
+    std::string path;   // as loaders will ask for it: "assets/..." with forward slashes
+    std::string source; // the file on disk to read it from
+};
+struct PakWriteOptions {
+    PakKey key;              // None: not encrypted (still compressed, with checksums)
+    int compression = 8;     // 0 stores files as they are; 1..9 deflate (a file that doesn't shrink is stored)
+    unsigned argon_blocks = 65536; // password paks: memory the key derivation uses, in KiB (64 MiB)
+    unsigned argon_passes = 3;
+};
+// Writes `out_path` from the given files. False, with the reason in `error`, if a source can't be
+// read or the pak can't be written.
+bool write_pak(const std::string& out_path, const std::vector<PakFile>& files, const PakWriteOptions& options = {},
+               std::string* error = nullptr);
+// Reads every file from a pak into `out_dir` (for checking one, or getting your own assets back).
+bool unpack_pak(const std::string& pak_path, const PakKey& key, const std::string& out_dir, std::string* error = nullptr);
+
 // --- meshes ---------------------------------------------------------------
 
 // A lightweight handle to mesh geometry loaded from a .obj file. Copyable,

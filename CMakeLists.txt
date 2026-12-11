@@ -155,6 +155,14 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
     GIT_TAG        v1.15
 )
+# Monocypher — the encryption (XChaCha20-Poly1305) and password hashing (Argon2id) behind pak files. One C
+# file, public domain / BSD-2. SOURCE_SUBDIR points at a folder with no CMakeLists.txt, so it's only downloaded.
+FetchContent_Declare(
+    monocypher
+    GIT_REPOSITORY https://github.com/LoupVaillant/Monocypher.git
+    GIT_TAG        4.0.2
+    SOURCE_SUBDIR  src
+)
 # Jolt Physics — opt-in 3D rigid bodies for three::Physics3D. Off by default
 # (it's a big library: a few minutes of extra first build). Turn it on with
 # -DTHISTLE_PHYSICS3D=ON, or `thistle enable physics3d` in a CLI project,
@@ -227,9 +235,9 @@ endif()
 # MakeAvailable is the non-deprecated path (FetchContent_Populate is a hard error
 # under newer CMake, e.g. via emcmake); its extra targets just build unused.
 if(THISTLE_SERVER_ONLY)
-    FetchContent_MakeAvailable(stb cgltf)
+    FetchContent_MakeAvailable(stb cgltf monocypher)
 else()
-    FetchContent_MakeAvailable(sokol stb fontstash box2d miniaudio cgltf)
+    FetchContent_MakeAvailable(sokol stb fontstash box2d miniaudio cgltf monocypher)
 endif()
 
 # --- thistle_server: the engine for headless dedicated servers -----------------
@@ -261,6 +269,8 @@ set(THISTLE_SERVER_SOURCES
     src/three_scene.cpp
     src/cgltf_impl.c
     src/stb_impl.c
+    src/pak.cpp
+    ${monocypher_SOURCE_DIR}/src/monocypher.c
 )
 if(THISTLE_SERVER_ONLY)
     add_library(thistle_server STATIC ${THISTLE_SERVER_SOURCES})
@@ -274,13 +284,19 @@ target_include_directories(thistle_server
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party
     PRIVATE ${stb_SOURCE_DIR}
             ${cgltf_SOURCE_DIR}
+            ${monocypher_SOURCE_DIR}/src
 )
 target_compile_definitions(thistle_server PUBLIC THISTLE_SERVER=1)
 find_package(Threads REQUIRED)
 target_link_libraries(thistle_server PUBLIC Threads::Threads)
 if(WIN32)
-    target_link_libraries(thistle_server PRIVATE ws2_32)
+    target_link_libraries(thistle_server PRIVATE ws2_32 bcrypt)
 endif()
+
+# thistle_pak: the command-line tool `thistle pak` runs (pack, list, verify, unpack). Linked against the
+# headless library, so it builds anywhere the server does, with no graphics libraries.
+add_executable(thistle_pak EXCLUDE_FROM_ALL tools/thistle-pak/main.cpp)
+target_link_libraries(thistle_pak PRIVATE thistle_server)
 
 if(THISTLE_SERVER_ONLY)
     # The headless tests that need nothing but the server library, run
@@ -327,6 +343,8 @@ add_library(thistle STATIC
     src/stb_impl.c
     src/audio_impl.c
     src/text_impl.c
+    src/pak.cpp
+    ${monocypher_SOURCE_DIR}/src/monocypher.c
 )
 
 target_include_directories(thistle
@@ -342,6 +360,7 @@ target_include_directories(thistle
         ${miniaudio_SOURCE_DIR}
         ${fontstash_SOURCE_DIR}/src
         ${cgltf_SOURCE_DIR}
+        ${monocypher_SOURCE_DIR}/src
 )
 
 target_link_libraries(thistle PUBLIC box2d)

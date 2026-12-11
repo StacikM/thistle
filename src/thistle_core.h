@@ -32,6 +32,11 @@ bool read_file_bytes(const std::string& path, std::vector<unsigned char>& out);
 bool read_file_text(const std::string& path, std::string& out);
 bool load_image_rgba(const std::string& path, std::vector<unsigned char>& out, int& w, int& h);
 
+// --- implemented in pak.cpp ---
+// The bytes of an asset that a mounted pak holds; false if none does (the caller then reads the file
+// as usual) or if it failed its integrity check.
+bool pak_read(const std::string& path, std::vector<unsigned char>& out);
+
 // --- implemented in three_math.cpp ---
 // Cheap pre-filter: can the ray touch this box within max_distance? True when
 // the ray starts inside it — unlike raycast(ray, Bounds), which reports where
