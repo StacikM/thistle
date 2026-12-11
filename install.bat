@@ -9,6 +9,7 @@ rem per platform.
 rem
 rem Usage:
 rem   install.bat                     (run locally, e.g. after cloning)
+rem   (from PowerShell, install.ps1 is a one-liner and also adds the PATH entry)
 rem   powershell -c "iwr https://raw.githubusercontent.com/StacikM/thistle/main/install.bat -OutFile install.bat"  then install.bat
 rem
 rem Env overrides:

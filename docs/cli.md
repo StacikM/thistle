@@ -30,11 +30,23 @@ Then it's `thistle new`/`thistle build`/`thistle run` from anywhere.
 
 ### Windows
 
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/StacikM/thistle/main/install.ps1 | iex
+```
+
+It needs `git` and Python 3 on `PATH`. It actually runs each Python it finds (`python`, then `py -3`), because on a fresh Windows `python` can be the Microsoft Store stub, which is on `PATH` but only opens the Store. It clones or pulls the engine to `%USERPROFILE%\.thistle`, writes the same `thistle.bat` wrapper as `install.bat` (below) to `%USERPROFILE%\.local\bin`, and adds that folder to your user `PATH` in the registry. It keeps entries like `%USERPROFILE%\...` as they were instead of expanding them, and tells Explorer so new terminals see the change without signing out. Errors are thrown, never `exit`, because under `irm | iex` the script runs in your own session and `exit` would close the window.
+
+What's been checked: the script was run under PowerShell 7.4 on Linux, through `Invoke-Expression` like the one-liner. That covered a fresh install, an update, a fake Store-stub `python` (it fell through to the next Python), and no `git` (a clear error, and the session stayed open). **Not yet run on Windows**, so the `PATH` change in the registry, the Explorer notification, Windows PowerShell 5.1 and the wrapper itself running under `cmd` are written but unverified.
+
+Or from Command Prompt:
+
 ```bat
 install.bat
 ```
 
-Same defaults, same env var names (`THISTLE_HOME`, `THISTLE_BIN_DIR`), same idea — clone/pull to `%USERPROFILE%\.thistle`, then a `thistle` command on your `PATH` (`%USERPROFILE%\.local\bin` by default). It writes a one-line `thistle.bat` wrapper (`python "<engine>\tools\thistle-cli\thistle.py" %*`) instead of a symlink — creating a real symlink on Windows needs Developer Mode or an elevated prompt, and this needs neither. Requires `git` and `python` (or the `py` launcher) on `PATH`; there's no `curl | bash`-equivalent one-liner published yet, download `install.bat` from the repo and run it locally.
+Same defaults, same env var names (`THISTLE_HOME`, `THISTLE_BIN_DIR`), same idea — clone/pull to `%USERPROFILE%\.thistle`, then a `thistle` command on your `PATH` (`%USERPROFILE%\.local\bin` by default). It writes a one-line `thistle.bat` wrapper (`python "<engine>\tools\thistle-cli\thistle.py" %*`) instead of a symlink — creating a real symlink on Windows needs Developer Mode or an elevated prompt, and this needs neither. Requires `git` and `python` (or the `py` launcher) on `PATH`. Download `install.bat` from the repo and run it locally. Unlike `install.ps1` it doesn't change `PATH`: it prints the command to add the folder.
 
 ## What `new` actually generates
 

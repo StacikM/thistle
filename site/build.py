@@ -223,7 +223,7 @@ LANDING = """
       <div class="install-head">Install and make a game <button class="copy" data-copy-target="install-code">Copy</button></div>
 <pre id="install-code"><code>curl -fsSL https://raw.githubusercontent.com/StacikM/thistle/main/install.sh | bash
 thistle new mygame &amp;&amp; cd mygame &amp;&amp; thistle run</code></pre>
-      <div class="install-note">On Windows, download <a href="__REPO__/blob/main/install.bat">install.bat</a> and run it locally.</div>
+      <div class="install-note">On Windows, in PowerShell: <code>irm https://raw.githubusercontent.com/StacikM/thistle/main/install.ps1 | iex</code></div>
     </div>
   </div>
   <div class="hero-shot"><img src="assets/editor.png" alt="The Thistle Editor with a level open" width="1440" height="860"></div>
@@ -259,7 +259,7 @@ thistle new mygame &amp;&amp; cd mygame &amp;&amp; thistle run</code></pre>
 <section class="section about">
   <h2>Built by AI, on purpose</h2>
   <p>Almost every line was written by Claude, directed and checked by a human who ran things on real hardware and pushed back when something was hand-wavy. The rule the project holds itself to: <strong>"compiles" and "works" are different words.</strong> Every doc says which of its claims were run on real hardware and which are only built, and CI builds and tests on macOS, Windows and Linux.</p>
-  <p>Where things stand today: the 3D side has been run on Windows with a real GPU (Direct3D 11) and on Linux's software renderer, and not yet on a Mac. Android builds into an APK, but rendering there isn't verified. The docs are blunt about both.</p>
+  <p>Where things stand today: the 3D side has been run on Windows with a real GPU (Direct3D 11) on a Mac with Metal (the templates and the editor), and on Linux's software renderer. Android builds into an APK, but rendering there isn't verified. The docs are blunt about both.</p>
 </section>
 """
 
