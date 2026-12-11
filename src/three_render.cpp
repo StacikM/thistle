@@ -225,12 +225,16 @@ struct RenderState {
         Level scene;
         sg_image depth = {};
         sg_view depth_attachment = {};
+        sg_view depth_texture = {};
+        Level ao[2]; // half size: the occlusion, then the blurred copy of it
         std::vector<Level> bloom; // [0] is half the size of the scene, each next one half again
     };
     std::vector<HdrTarget> hdr_targets;
     PipelineSet hdr;
     sg_shader prefilter_shader = {}, down_shader = {}, up_shader = {}, composite_shader = {};
     sg_pipeline prefilter_pipeline = {}, down_pipeline = {}, up_pipeline = {}, composite_pipeline = {};
+    sg_shader ssao_shader = {}, ssao_blur_shader = {};
+    sg_pipeline ssao_pipeline = {}, ssao_blur_pipeline = {};
     bool hdr_supported = false;
     bool hdr_warned = false;
     std::vector<OcclusionBuffer> occlusion_buffers;
@@ -327,6 +331,7 @@ bool g_making_hdr = false;
 void apply_target(sg_pipeline_desc& pd) {
     if (!g_making_hdr) return;
     pd.colors[0].pixel_format = SG_PIXELFORMAT_RGBA16F;
+    pd.depth.pixel_format = SG_PIXELFORMAT_DEPTH; // no stencil: a depth-only image can be read back by the ambient occlusion pass
     pd.sample_count = 1;
 }
 
@@ -1445,6 +1450,8 @@ void destroy_hdr_level(HdrTarget::Level& l) {
 void destroy_hdr_target(HdrTarget& t) {
     destroy_hdr_level(t.scene);
     for (HdrTarget::Level& l : t.bloom) destroy_hdr_level(l);
+    for (HdrTarget::Level& l : t.ao) destroy_hdr_level(l);
+    if (t.depth_texture.id != SG_INVALID_ID) sg_destroy_view(t.depth_texture);
     if (t.depth_attachment.id != SG_INVALID_ID) sg_destroy_view(t.depth_attachment);
     if (t.depth.id != SG_INVALID_ID) sg_destroy_image(t.depth);
     t = HdrTarget{};
@@ -1473,7 +1480,7 @@ HdrTarget::Level make_hdr_level(int w, int h, const char* label) {
 
 // (Re)creates the scene image, and the bloom chain when it's wanted, at the
 // size this render() needs.
-HdrTarget& ensure_hdr_target(size_t index, int w, int h, bool bloom) {
+HdrTarget& ensure_hdr_target(size_t index, int w, int h, bool bloom, bool ssao) {
     std::vector<HdrTarget>& targets = g_three.hdr_targets;
     while (targets.size() <= index) targets.emplace_back();
     HdrTarget& t = targets[index];
@@ -1486,13 +1493,21 @@ HdrTarget& ensure_hdr_target(size_t index, int w, int h, bool bloom) {
         dd.usage.depth_stencil_attachment = true;
         dd.width = w;
         dd.height = h;
-        dd.pixel_format = sglue_environment().defaults.depth_format;
+        dd.pixel_format = SG_PIXELFORMAT_DEPTH;
         dd.sample_count = 1;
         dd.label = "three-hdr-depth";
         t.depth = sg_make_image(&dd);
         sg_view_desc dv = {};
         dv.depth_stencil_attachment.image = t.depth;
         t.depth_attachment = sg_make_view(&dv);
+        sg_view_desc tv = {};
+        tv.texture.image = t.depth;
+        t.depth_texture = sg_make_view(&tv);
+    }
+    if (ssao && t.ao[0].image.id == SG_INVALID_ID) {
+        for (HdrTarget::Level& l : t.ao) l = make_hdr_level(std::max(w / 2, 1), std::max(h / 2, 1), "three-ssao");
+    } else if (!ssao && t.ao[0].image.id != SG_INVALID_ID) {
+        for (HdrTarget::Level& l : t.ao) destroy_hdr_level(l);
     }
     if (bloom && t.bloom.empty()) {
         int lw = std::max(w / 2, 1), lh = std::max(h / 2, 1);
@@ -1509,7 +1524,8 @@ HdrTarget& ensure_hdr_target(size_t index, int w, int h, bool bloom) {
     return t;
 }
 
-void fullscreen_pass(sg_pipeline pip, const HdrTarget::Level& target, bool load, sg_view source, const void* params, size_t params_size) {
+void fullscreen_pass(sg_pipeline pip, const HdrTarget::Level& target, bool load, sg_view source, const void* params, size_t params_size,
+                     sg_sampler sampler = g_three.sprite_sampler) {
     sg_pass pass = {};
     pass.action.colors[0].load_action = load ? SG_LOADACTION_LOAD : SG_LOADACTION_DONTCARE;
     pass.attachments.colors[0] = target.attachment;
@@ -1517,7 +1533,7 @@ void fullscreen_pass(sg_pipeline pip, const HdrTarget::Level& target, bool load,
     sg_apply_pipeline(pip);
     sg_bindings bind = {};
     bind.views[0] = source;
-    bind.samplers[0] = g_three.sprite_sampler;
+    bind.samplers[0] = sampler;
     sg_apply_bindings(&bind);
     post_vs_params_t vs = {};
     set4(vs.flags, sg_query_features().origin_top_left ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
@@ -1531,7 +1547,7 @@ void fullscreen_pass(sg_pipeline pip, const HdrTarget::Level& target, bool load,
 // Draws this render() into its HDR image, then builds the bloom from it.
 void render_hdr(PassRecord& pass, size_t target_index, int fb_w, int fb_h) {
     const ViewRect rect = pass_rect(pass, fb_w, fb_h);
-    HdrTarget& t = ensure_hdr_target(target_index, rect.w, rect.h, pass.post.bloom);
+    HdrTarget& t = ensure_hdr_target(target_index, rect.w, rect.h, pass.post.bloom, pass.post.ssao);
     pass.hdr_target = static_cast<int>(target_index);
 
     sg_pass scene = {};
@@ -1542,6 +1558,23 @@ void render_hdr(PassRecord& pass, size_t target_index, int fb_w, int fb_h) {
     sg_begin_pass(&scene);
     render_scene(pass, fb_w, fb_h, g_three.hdr, true);
     sg_end_pass();
+
+    if (pass.post.ssao && t.ao[0].image.id != SG_INVALID_ID) {
+        const ViewRect vr = pass_rect(pass, fb_w, fb_h);
+        const Camera& cam = pass.camera;
+        const float aspect = static_cast<float>(vr.w) / static_cast<float>(vr.h);
+        ssao_params_t p = {};
+        p.inv_view_proj = inverse(cam.projection(aspect) * cam.view());
+        set4(p.texel, 1.0f / static_cast<float>(t.w), 1.0f / static_cast<float>(t.h),
+             sg_query_features().origin_top_left ? 1.0f : 0.0f, 0.0f);
+        // Pixels covered by one world unit at distance 1: half the image height over tan(fov/2).
+        const float px_per_unit = 0.5f * static_cast<float>(t.h) / std::tan(0.5f * cam.fov);
+        set4(p.shape, std::max(pass.post.ssao_radius, 0.01f), std::max(pass.post.ssao_intensity, 0.0f), px_per_unit, 0.2f);
+        fullscreen_pass(g_three.ssao_pipeline, t.ao[0], false, t.depth_texture, &p, sizeof(p), g_three.sampler_nearest);
+        ssao_blur_params_t b = {};
+        set4(b.texel, 1.0f / static_cast<float>(t.ao[0].w), 1.0f / static_cast<float>(t.ao[0].h), 0.0f, 0.0f);
+        fullscreen_pass(g_three.ssao_blur_pipeline, t.ao[1], false, t.ao[0].texture, &b, sizeof(b), g_three.sampler_nearest);
+    }
 
     if (!pass.post.bloom || t.bloom.empty()) return;
     const float radius = std::max(pass.post.bloom_radius, 0.05f);
@@ -1578,12 +1611,15 @@ void composite_hdr(const PassRecord& pass, int fb_w, int fb_h) {
     bind.views[VIEW_scene_tex] = t.scene.texture;
     const bool bloom = pass.post.bloom && !t.bloom.empty();
     bind.views[VIEW_bloom_tex] = bloom ? t.bloom[0].texture : g_three.white_view;
+    const bool ao = pass.post.ssao && t.ao[1].image.id != SG_INVALID_ID;
+    bind.views[VIEW_ssao_tex] = ao ? t.ao[1].texture : g_three.white_view;
     bind.samplers[SMP_post_smp] = g_three.sprite_sampler;
     sg_apply_bindings(&bind);
     post_vs_params_t vs = {};
     set4(vs.flags, sg_query_features().origin_top_left ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
     sg_apply_uniforms(UB_post_vs_params, SG_RANGE(vs));
     post_composite_params_t p = {};
+    set4(p.extra, ao ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
     set4(p.grade, std::max(pass.post.exposure, 0.0f), static_cast<float>(static_cast<int>(pass.post.tonemap)),
          std::max(pass.post.bloom_intensity, 0.0f), bloom ? 1.0f : 0.0f);
     sg_apply_uniforms(UB_post_composite_params, SG_RANGE(p));
@@ -1715,6 +1751,10 @@ void three_setup() {
             s.down_shader = sg_make_shader(bloom_down_shader_desc(sg_query_backend()));
             s.up_shader = sg_make_shader(bloom_up_shader_desc(sg_query_backend()));
             s.composite_shader = sg_make_shader(post_composite_shader_desc(sg_query_backend()));
+            s.ssao_shader = sg_make_shader(ssao_shader_desc(sg_query_backend()));
+            s.ssao_blur_shader = sg_make_shader(ssao_blur_shader_desc(sg_query_backend()));
+            s.ssao_pipeline = make_post_pipeline(s.ssao_shader, false, false, "three-ssao");
+            s.ssao_blur_pipeline = make_post_pipeline(s.ssao_blur_shader, false, false, "three-ssao-blur");
             s.prefilter_pipeline = make_post_pipeline(s.prefilter_shader, false, false, "three-bloom-prefilter");
             s.down_pipeline = make_post_pipeline(s.down_shader, false, false, "three-bloom-down");
             s.up_pipeline = make_post_pipeline(s.up_shader, false, true, "three-bloom-up");

@@ -742,6 +742,10 @@ if(THISTLE_BUILD_SMOKETEST)
     add_executable(thistle_screenshot_smoketest examples/screenshot_smoketest.cpp)
     target_link_libraries(thistle_screenshot_smoketest PRIVATE thistle)
 
+    # A box on a floor with and without World::post.ssao; tools/test_ssao.py compares the two screenshots.
+    add_executable(thistle_ssao_smoketest examples/ssao_smoketest.cpp)
+    target_link_libraries(thistle_ssao_smoketest PRIVATE thistle)
+
     # Prints a .scene.json as Scene3D loads it; the Unity importer's test uses it.
     add_executable(thistle_scene_dump examples/scene_dump.cpp)
     target_link_libraries(thistle_scene_dump PRIVATE thistle)
@@ -834,6 +838,8 @@ if(THISTLE_BUILD_SMOKETEST)
                 # or macOS: a runner's desktop isn't a given there, and the Windows read-back is checked by hand.
                 add_test(NAME screenshot_smoketest COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_screenshot.py" "$<TARGET_FILE:thistle_screenshot_smoketest>")
                 set_tests_properties(screenshot_smoketest PROPERTIES TIMEOUT 120)
+                add_test(NAME ssao_smoketest COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ssao.py" "$<TARGET_FILE:thistle_ssao_smoketest>")
+                set_tests_properties(ssao_smoketest PROPERTIES TIMEOUT 180)
             endif()
         endif()
         add_test(NAME unity_import_smoketest COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/thistle-cli/test_unity_import.py" "$<TARGET_FILE:thistle_scene_dump>")
