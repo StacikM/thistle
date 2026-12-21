@@ -394,6 +394,7 @@ struct EngineState {
     bool music_ready = false;
 
     FONScontext* fons = nullptr;
+    bool fons_atlas_full = false; // the glyph atlas filled up: reset it at the start of the next frame
     std::vector<std::string> font_paths;
     std::vector<int> font_ids;        // fontstash ids, parallel to font_paths
     int default_font = FONS_INVALID;
@@ -623,15 +624,14 @@ void init_cb() {
     // Self-heal when the glyph atlas fills up (e.g., a game that draws text at
     // many different pixel sizes). Without a handler fontstash silently drops
     // every new glyph *forever*; resetting the atlas re-caches on demand so text
-    // recovers instead of breaking permanently.
-    fonsSetErrorCallback(g_state->fons, [](void* uptr, int error, int) {
-        if (error == FONS_ATLAS_FULL) {
-            FONScontext* ctx = static_cast<FONScontext*>(uptr);
-            int w = 1024, h = 1024;
-            fonsGetAtlasSize(ctx, &w, &h);
-            fonsResetAtlas(ctx, w, h);
-        }
-    }, g_state->fons);
+    // recovers instead of breaking permanently. The reset waits for the start of
+    // the next frame: resetting recreates the atlas texture, and text already
+    // queued this frame still points at the old one (sokol's validation aborts
+    // on that in Debug builds; Release drops the text). The glyphs that didn't
+    // fit are missing for this one frame only.
+    fonsSetErrorCallback(g_state->fons, [](void*, int error, int) {
+        if (error == FONS_ATLAS_FULL) g_state->fons_atlas_full = true;
+    }, nullptr);
 
     // Load any fonts requested before the window existed.
     for (size_t i = 0; i < g_state->font_paths.size(); ++i) {
@@ -990,6 +990,14 @@ void frame_cb() {
     sgl_load_identity();
     sgl_enable_texture(); // rects use the 1x1 white texture; text turns it off again, so sprites re-enable it
 
+    // A full glyph atlas is reset here, before any text is queued (see the error callback in init).
+    if (g_state->fons && g_state->fons_atlas_full) {
+        int aw = 1024, ah = 1024;
+        fonsGetAtlasSize(g_state->fons, &aw, &ah);
+        fonsResetAtlas(g_state->fons, aw, ah);
+        g_state->fons_atlas_full = false;
+    }
+
     Frame f;
     f.dt = static_cast<float>(dt);
     f.time = g_state->elapsed;
@@ -1215,6 +1223,10 @@ unsigned char float_to_byte(float v) {
 
 struct TextLayout { std::vector<std::string> lines; float width = 0.0f; float line_h = 0.0f; };
 
+// The pixel size text is rasterized at, snapped to half pixels. fontstash caches glyphs per tenth of a pixel, so text
+// whose size animates (a pop, a zoom) would cache a new set of glyphs every frame and fill the atlas within seconds.
+float glyph_size(float size) { return std::max(1.0f, std::round(size * 2.0f) * 0.5f); }
+
 float measure_line(FONScontext* fons, const std::string& s) {
     float b[4] = {0, 0, 0, 0};
     fonsTextBounds(fons, 0.0f, 0.0f, s.c_str(), nullptr, b);
@@ -1227,7 +1239,7 @@ TextLayout layout_text(FONScontext* fons, int fid, const std::string& str, const
     out.line_h = opts.size * opts.line_spacing;
     fonsClearState(fons);
     fonsSetFont(fons, fid);
-    fonsSetSize(fons, opts.size);
+    fonsSetSize(fons, glyph_size(opts.size));
     fonsSetAlign(fons, FONS_ALIGN_LEFT | FONS_ALIGN_TOP);
 
     std::vector<std::string> paras;
@@ -2843,7 +2855,7 @@ void Frame::text(const std::string& str, vec2 pos, TextOpts opts) {
 
     fonsClearState(fons);
     fonsSetFont(fons, fid);
-    fonsSetSize(fons, opts.size);
+    fonsSetSize(fons, glyph_size(opts.size));
     fonsSetColor(fons, sfons_rgba(float_to_byte(opts.color.r), float_to_byte(opts.color.g),
                                   float_to_byte(opts.color.b), float_to_byte(opts.color.a)));
     fonsSetAlign(fons, FONS_ALIGN_LEFT | FONS_ALIGN_TOP);

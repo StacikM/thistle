@@ -53,6 +53,8 @@ vec2 m = f.measure_text("GAME OVER", {.size = 64});
 f.text("GAME OVER", {W * 0.5f - m.x * 0.5f, 100}, {.size = 64});
 ```
 
+Glyphs are rasterized into one 1024x1024 atlas texture, cached per size. Sizes snap to half pixels, so text whose size animates (a pop, a zoom-in) reuses a handful of cached sizes instead of caching new glyphs every frame. If the atlas still fills up, it's cleared at the start of the next frame and refills as text is drawn: the glyphs that didn't fit are missing for that one frame. This was a real bug: the atlas used to be cleared the moment it filled, which recreated its texture while text from earlier in the frame was still queued against the old one. Debug builds aborted on sokol's validation, and Release dropped that frame's text. Found in a game whose HUD animates text sizes. The fix is verified on Windows/D3D11, Debug. `atlas_smoketest` (Linux, under `xvfb-run`) fills the atlas mid-frame: on a Debug build it aborted without the fix and runs clean with it (checked on Linux/OpenGL); on a Release build it only shows the program survives, since the old Release symptom, a frame without its text, isn't checked.
+
 This is tedious for anything beyond a HUD. It is also completely predictable and debuggable, which a "real" layout engine at this scale would not be. Don't build a flexbox clone on top of this; if you need real UI layout, that's a different, much bigger project.
 
 ## Camera
