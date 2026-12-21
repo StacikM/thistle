@@ -70,6 +70,16 @@ Text input is the mechanism behind every on-screen text field in Fling (level na
 
 Logs print to console *and* get captured into an in-memory ring buffer (trimmed at 1000 lines) that the `THISTLE_DEBUG` overlay reads (see [building.md](building.md)). Use `log_error` for things that are actually wrong, not for routine flow — every log line is a line someone has to read while debugging a real problem later, and a log spammed with "frame 4821 ok" is a log nobody reads at all.
 
+## Full screen
+
+```cpp
+set_fullscreen(true);                              // borderless: a window covering the monitor
+set_fullscreen(true, FullscreenMode::Exclusive);   // the game takes over the display
+set_fullscreen(false);                             // back to the window it was
+```
+
+Called before `App::run()` (say, from saved settings), it's remembered and applied on the first frame; this used to do nothing at all. Borderless is the default: alt-tab is instant and always-on-top windows (a browser's picture-in-picture video, overlays) stay on top of the game. Exclusive is only different on Windows (D3D11): the swap chain goes into its full-screen state at the desktop's display mode. Alt-tab drops out of it and minimizes the game, and focusing the window again puts it back. Entering it fails while the window is minimized or on a desktop that isn't shown; it then stays borderless and tries again on the next focus. On every other platform Exclusive is the borderless window. Leaving the game in exclusive mode is handled: the engine takes the swap chain out of it before it's released. Verified on Windows 11/D3D11 by a person: not yet. What a script checked: it builds, and the borderless window and the switch between modes don't break a run on a hidden desktop (where exclusive can't be entered).
+
 ## Choosing a folder
 
 ```cpp

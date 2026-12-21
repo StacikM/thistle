@@ -56,6 +56,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <dbghelp.h>
+#include <dxgi.h>     // IDXGISwapChain::SetFullscreenState, for FullscreenMode::Exclusive (a COM call: no import lib)
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "user32.lib")   // MessageBoxA, for the crash popup — MSVC only, see CMakeLists.txt for MinGW
@@ -396,6 +397,10 @@ struct EngineState {
 
     FONScontext* fons = nullptr;
     bool fons_atlas_full = false; // the glyph atlas filled up: reset it at the start of the next frame
+    bool want_exclusive = false;  // set_fullscreen(true, Exclusive): keep the swap chain in its full-screen state
+    bool exclusive_check = false; // re-apply that at the start of the next frame (asked for, or focus came back)
+    int fullscreen_pending = -1;  // set_fullscreen() before the window existed: 0/1, applied on the first frame
+    int fullscreen_pending_mode = 0;
     std::vector<std::string> font_paths;
     std::vector<int> font_ids;        // fontstash ids, parallel to font_paths
     int default_font = FONS_INVALID;
@@ -963,6 +968,28 @@ void maybe_screenshot(int w, int h) {
     std::exit(0);
 }
 
+// Puts the D3D11 swap chain in or out of its exclusive full-screen state (FullscreenMode::Exclusive). Elsewhere
+// it does nothing: there, Exclusive is the borderless window. Called from the frame and from set_fullscreen(),
+// never from inside a window message (DXGI sends the window messages of its own while it switches).
+void apply_exclusive(bool on) {
+#if defined(_WIN32)
+    auto* sc = static_cast<IDXGISwapChain*>(const_cast<void*>(sapp_d3d11_get_swap_chain()));
+    if (!sc) return;
+    BOOL cur = FALSE;
+    if (FAILED(sc->GetFullscreenState(&cur, nullptr)) || (cur != FALSE) == on) return;
+    // Entering fails while the window is minimized or on another desktop (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE):
+    // it's tried again when the window gets focus back.
+    const HRESULT hr = sc->SetFullscreenState(on ? TRUE : FALSE, nullptr);
+    if (FAILED(hr) && on) {
+        static bool warned = false;
+        if (!warned) log_warn("set_fullscreen: exclusive full screen isn't available right now - staying borderless");
+        warned = true;
+    }
+#else
+    (void)on;
+#endif
+}
+
 void frame_cb() {
     const int w = sapp_width();
     const int h = sapp_height();
@@ -990,6 +1017,16 @@ void frame_cb() {
     sgl_matrix_mode_modelview();
     sgl_load_identity();
     sgl_enable_texture(); // rects use the 1x1 white texture; text turns it off again, so sprites re-enable it
+
+    if (g_state->fullscreen_pending >= 0) {
+        const bool on = g_state->fullscreen_pending == 1;
+        g_state->fullscreen_pending = -1;
+        set_fullscreen(on, static_cast<FullscreenMode>(g_state->fullscreen_pending_mode));
+    }
+    if (g_state->exclusive_check) {
+        g_state->exclusive_check = false;
+        apply_exclusive(g_state->want_exclusive && sapp_is_fullscreen());
+    }
 
     // A full glyph atlas is reset here, before any text is queued (see the error callback in init).
     if (g_state->fons && g_state->fons_atlas_full) {
@@ -1100,6 +1137,7 @@ void frame_cb() {
 }
 
 void cleanup_cb() {
+    apply_exclusive(false); // a swap chain mustn't be released while it's in its full-screen state
     if (g_state->on_stop) g_state->on_stop();
     for (TextureRecord& rec : g_state->textures) {
         if (rec.pixels) stbi_image_free(rec.pixels);
@@ -1130,6 +1168,11 @@ void event_cb(const sapp_event* e) {
     switch (e->type) {
         case SAPP_EVENTTYPE_QUIT_REQUESTED:
             if (g_quit_allowed && !g_quit_allowed()) sapp_cancel_quit();
+            break;
+        case SAPP_EVENTTYPE_FOCUSED:
+        case SAPP_EVENTTYPE_RESTORED:
+            // Alt-tab takes the window out of exclusive full screen: take it back on the next frame.
+            if (g_state->want_exclusive) g_state->exclusive_check = true;
             break;
 #if !defined(__EMSCRIPTEN__) // on the web a drop gives names, not readable paths
         case SAPP_EVENTTYPE_FILES_DROPPED:
@@ -2361,8 +2404,20 @@ void lock_mouse(bool locked) { sapp_lock_mouse(locked); }
 bool mouse_locked() { return sapp_mouse_locked(); }
 void show_mouse(bool visible) { sapp_show_mouse(visible); }
 
-void set_fullscreen(bool fullscreen) {
+void set_fullscreen(bool fullscreen, FullscreenMode mode) {
+    if (!g_state) return; // before the App exists there's nothing to remember it in
+    if (!sapp_isvalid()) { // no window yet (before App::run()): do it on the first frame
+        g_state->fullscreen_pending = fullscreen ? 1 : 0;
+        g_state->fullscreen_pending_mode = static_cast<int>(mode);
+        return;
+    }
+    const bool exclusive = fullscreen && mode == FullscreenMode::Exclusive;
+    if (!exclusive) apply_exclusive(false); // out of exclusive before the window gets its frame back
+    // Exclusive starts as the borderless window (sized to the monitor), and the swap chain takes over the display
+    // from there at the start of the next frame.
     if (sapp_is_fullscreen() != fullscreen) sapp_toggle_fullscreen();
+    g_state->want_exclusive = exclusive;
+    if (exclusive) g_state->exclusive_check = true;
 }
 bool is_fullscreen() { return sapp_is_fullscreen(); }
 
