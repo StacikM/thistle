@@ -62,8 +62,14 @@ Signal handlers (and Windows' `SetUnhandledExceptionFilter`, and `std::set_termi
 ```bash
 cmake -S . -B build -DTHISTLE_BUILD_SMOKETEST=ON
 cmake --build build --target thistle_crash_smoketest
-./build/thistle_crash_smoketest segv     # or: abort | throw
+./build/thistle_crash_smoketest segv     # or: abort | throw | invalid-param | purecall
 ./build/thistle_crash_smoketest segv popup   # also shows the real popup
 ```
 
 Not registered as a `ctest` — it's supposed to crash, and "did this pass" here means "did a report file appear with the right content," not "did the process exit 0." CI still *builds* it on all three desktop platforms (same `-DTHISTLE_BUILD_SMOKETEST=ON` + build-everything pattern the other example programs use), which catches compile/link regressions on Windows and Linux automatically — it just never executes it, for the same reason `thistle_smoketest` (the windowed one) never gets executed there either.
+
+## Windows: abort(), invalid parameters and pure virtual calls
+
+`SetUnhandledExceptionFilter` doesn't see `abort()`: it raises SIGABRT, and then the C runtime either shows its own "abort() has been called" dialog (Debug) or fast-fails straight to Windows Error Reporting (Release). The same goes for the CRT's invalid-parameter check and a pure virtual call. A sokol validation panic ends in `abort()`, which is how this was found: no report, no Thistle popup. On Windows, `install_crash_handler()` therefore also installs a `SIGABRT` handler, and with the MSVC runtime clears `_WRITE_ABORT_MSG` and `_CALL_REPORTFAULT` (`_set_abort_behavior`) and sets `_set_invalid_parameter_handler` and `_set_purecall_handler`. Each writes the report ("abort() called", "invalid parameter passed to a C runtime function", "pure virtual function called"), shows the popup, and exits with code 3, abort()'s own. If a debugger is attached it breaks first (`__debugbreak()`), so you still stop where it happened. MinGW builds get the `SIGABRT` handler only: the other three are MSVC runtime functions.
+
+**Verified:** the Linux path is unchanged and still writes reports for `segv`, `abort` and `throw`. **Not verified:** all of the Windows code. It was written without a Windows machine, so at most CI has compiled it and nothing has run it. Run `thistle_crash_smoketest abort popup`, then `invalid-param popup` and `purecall popup`, on a Debug and a Release build, and check that a report appears and the popup shows with no CRT dialog before it. Until someone does, treat this as unconfirmed.

@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <cstring>
 #include <ctime>
 #include <exception>
@@ -2780,6 +2781,21 @@ LONG WINAPI crash_seh_filter(EXCEPTION_POINTERS* info) {
     crash_write_report(reason, crash_backtrace());
     return EXCEPTION_CONTINUE_SEARCH;   // let Windows' own crash handling (WER, a debugger) still happen
 }
+// abort(), the CRT's invalid-parameter check and a pure virtual call never reach SetUnhandledExceptionFilter: abort()
+// raises SIGABRT and then, by default, shows the CRT's own dialog (Debug) or fast-fails straight to Windows Error
+// Reporting (Release). Each of them goes through here instead.
+[[noreturn]] void crash_win_fatal(const char* reason) {
+    if (IsDebuggerPresent()) __debugbreak();   // a debugger still gets to look at it, exactly where it happened
+    crash_write_report(reason, crash_backtrace());
+    _exit(3);                                  // abort()'s own exit code
+}
+void crash_abort_handler(int) { crash_win_fatal("abort() called"); }
+#if defined(_MSC_VER)
+void crash_invalid_parameter_handler(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
+    crash_win_fatal("invalid parameter passed to a C runtime function");
+}
+void crash_purecall_handler() { crash_win_fatal("pure virtual function called"); }
+#endif
 #else
 void crash_signal_handler(int sig) {
     crash_write_report(strsignal(sig) ? strsignal(sig) : "unknown signal", crash_backtrace());
@@ -2815,6 +2831,14 @@ void install_crash_handler() {
 
 #if defined(_WIN32)
     SetUnhandledExceptionFilter(crash_seh_filter);
+    std::signal(SIGABRT, crash_abort_handler);
+#if defined(_MSC_VER)
+    // Without this abort() shows the CRT's "abort() has been called" dialog in Debug, and in Release fast-fails to WER:
+    // either way before (or instead of) the handler above gets to write the report.
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    _set_invalid_parameter_handler(crash_invalid_parameter_handler);
+    _set_purecall_handler(crash_purecall_handler);
+#endif
 #else
     struct sigaction sa{};
     sa.sa_handler = crash_signal_handler;
