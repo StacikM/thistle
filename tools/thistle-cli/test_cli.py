@@ -269,7 +269,7 @@ if shutil.which("git"):
         cli.cmd_update(None)
         check((_clone / "f.txt").read_text().strip() == "three" and cli._engine_behind() == 0, "update brings the engine up to date")
         cli.cmd_update(None)  # "already up to date" must not fail
-        shutil.rmtree(_origin)
+        _git(_clone, "remote", "set-url", "origin", str(Path(_tmp) / "nowhere"))
         check(cli._engine_behind() is None, "an unreachable server gives no answer instead of an error")
         os.environ["THISTLE_NO_UPDATE_CHECK"] = "1"
 
