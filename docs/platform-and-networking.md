@@ -74,11 +74,11 @@ Logs print to console *and* get captured into an in-memory ring buffer (trimmed 
 
 ```cpp
 set_fullscreen(true);                              // borderless: a window covering the monitor
-set_fullscreen(true, FullscreenMode::Exclusive);   // the game takes over the display
+set_fullscreen(true, FullscreenMode::Exclusive);   // borderless, above everything, minimized on alt-tab
 set_fullscreen(false);                             // back to the window it was
 ```
 
-Called before `App::run()` (say, from saved settings), it's remembered and applied on the first frame; this used to do nothing at all. Borderless is the default: alt-tab is instant and always-on-top windows (a browser's picture-in-picture video, overlays) stay on top of the game. Exclusive is only different on Windows (D3D11): the swap chain goes into its full-screen state at the desktop's display mode. Alt-tab drops out of it and minimizes the game, and focusing the window again puts it back. Entering it fails while the window is minimized or on a desktop that isn't shown; it then stays borderless and tries again on the next focus. On every other platform Exclusive is the borderless window. Leaving the game in exclusive mode is handled: the engine takes the swap chain out of it before it's released. Verified on Windows 11/D3D11 by a person: not yet. What a script checked: it builds, and the borderless window and the switch between modes don't break a run on a hidden desktop (where exclusive can't be entered).
+Called before `App::run()` (say, from saved settings), it's remembered and applied on the first frame; this used to do nothing at all. Borderless is the default: alt-tab is instant and always-on-top windows (a browser's picture-in-picture video, overlays) stay on top of the game. Exclusive is only different on Windows: the same borderless window, kept on top of every other window (always-on-top ones included) while it has focus. When anything else takes focus (alt-tab, a click on picture-in-picture) the game drops off the top and minimizes, and focusing it again puts it back on top. It is deliberately not DXGI's exclusive full screen (`IDXGISwapChain::SetFullscreenState`): the first version used that, and on a player's Windows 11 machine (1920x1080, 100% scale) the game then took no mouse or keyboard input at all. With sokol's flip-model swap chain, a window covering the monitor already gets the direct-to-screen presentation exclusive mode used to be for, so nothing is lost. On every other platform Exclusive is the borderless window. Verified on Windows 11 by a person: not yet. What a script checked: it builds, and switching between the modes doesn't break a run on a hidden desktop.
 
 ## Choosing a folder
 

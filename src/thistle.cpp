@@ -56,7 +56,6 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <dbghelp.h>
-#include <dxgi.h>     // IDXGISwapChain::SetFullscreenState, for FullscreenMode::Exclusive (a COM call: no import lib)
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "user32.lib")   // MessageBoxA, for the crash popup — MSVC only, see CMakeLists.txt for MinGW
@@ -968,25 +967,33 @@ void maybe_screenshot(int w, int h) {
     std::exit(0);
 }
 
-// Puts the D3D11 swap chain in or out of its exclusive full-screen state (FullscreenMode::Exclusive). Elsewhere
-// it does nothing: there, Exclusive is the borderless window. Called from the frame and from set_fullscreen(),
-// never from inside a window message (DXGI sends the window messages of its own while it switches).
+// FullscreenMode::Exclusive on Windows: the borderless window, kept above every other window (always-on-top ones
+// such as a video's picture-in-picture included) while it has focus. Not DXGI's exclusive state
+// (IDXGISwapChain::SetFullscreenState): that left a real player's game taking no mouse or keyboard input, and with
+// a flip-model swap chain a window covering the monitor already gets the same direct-to-screen presentation.
+// Elsewhere it does nothing: there, Exclusive is the borderless window.
 void apply_exclusive(bool on) {
 #if defined(_WIN32)
-    auto* sc = static_cast<IDXGISwapChain*>(const_cast<void*>(sapp_d3d11_get_swap_chain()));
-    if (!sc) return;
-    BOOL cur = FALSE;
-    if (FAILED(sc->GetFullscreenState(&cur, nullptr)) || (cur != FALSE) == on) return;
-    // Entering fails while the window is minimized or on another desktop (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE):
-    // it's tried again when the window gets focus back.
-    const HRESULT hr = sc->SetFullscreenState(on ? TRUE : FALSE, nullptr);
-    if (FAILED(hr) && on) {
-        static bool warned = false;
-        if (!warned) log_warn("set_fullscreen: exclusive full screen isn't available right now - staying borderless");
-        warned = true;
-    }
+    HWND hwnd = static_cast<HWND>(const_cast<void*>(sapp_win32_get_hwnd()));
+    if (!hwnd) return;
+    const bool cur = (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (cur == on) return;
+    // Async: this also runs from inside a focus change (event_cb), where a synchronous z-order change can upset
+    // the window Windows is activating.
+    SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 #else
     (void)on;
+#endif
+}
+
+// Alt-tab (or any other window taking focus) out of FullscreenMode::Exclusive: off the top, and minimized, so the
+// game doesn't sit over the window the player went to. Focus coming back puts it on top again (event_cb).
+void leave_exclusive_for_focus_loss() {
+#if defined(_WIN32)
+    apply_exclusive(false);
+    HWND hwnd = static_cast<HWND>(const_cast<void*>(sapp_win32_get_hwnd()));
+    if (hwnd) ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE);
 #endif
 }
 
@@ -1137,7 +1144,7 @@ void frame_cb() {
 }
 
 void cleanup_cb() {
-    apply_exclusive(false); // a swap chain mustn't be released while it's in its full-screen state
+    apply_exclusive(false); // not on top of everything while the game closes (a crash popup or the desktop shows)
     if (g_state->on_stop) g_state->on_stop();
     for (TextureRecord& rec : g_state->textures) {
         if (rec.pixels) stbi_image_free(rec.pixels);
@@ -1171,8 +1178,11 @@ void event_cb(const sapp_event* e) {
             break;
         case SAPP_EVENTTYPE_FOCUSED:
         case SAPP_EVENTTYPE_RESTORED:
-            // Alt-tab takes the window out of exclusive full screen: take it back on the next frame.
+            // Back from alt-tab: on top again, at the start of the next frame.
             if (g_state->want_exclusive) g_state->exclusive_check = true;
+            break;
+        case SAPP_EVENTTYPE_UNFOCUSED:
+            if (g_state->want_exclusive && sapp_is_fullscreen()) leave_exclusive_for_focus_loss();
             break;
 #if !defined(__EMSCRIPTEN__) // on the web a drop gives names, not readable paths
         case SAPP_EVENTTYPE_FILES_DROPPED:

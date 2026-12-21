@@ -772,9 +772,9 @@ void show_mouse(bool visible);
 // How set_fullscreen() fills the screen.
 // Borderless: a borderless window covering the monitor. Alt-tab is instant, and the desktop's always-on-top
 //   windows (a video's picture-in-picture, overlays) stay on top of the game.
-// Exclusive: the game takes over the display (Windows/D3D11, through the swap chain's full-screen state; on other
-//   platforms it is Borderless). Alt-tab leaves it and minimizes the game; it comes back when the window is focused
-//   again. The display mode stays the desktop's.
+// Exclusive: on Windows, the borderless window kept above every other window, always-on-top ones included, while
+//   it has focus; alt-tab (or any window taking focus) minimizes the game, and it goes back on top when focused
+//   again. Not DXGI's exclusive mode: the display mode stays the desktop's. On other platforms it is Borderless.
 enum class FullscreenMode { Borderless, Exclusive };
 void set_fullscreen(bool fullscreen, FullscreenMode mode = FullscreenMode::Borderless);
 bool is_fullscreen();
