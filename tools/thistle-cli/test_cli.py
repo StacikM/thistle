@@ -22,7 +22,9 @@ def check(cond: bool, what: str) -> None:
 
 
 def thistle(*args: str, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(CLI), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # No update check: it would ask the real engine repository's server on every call.
+    return subprocess.run([sys.executable, str(CLI), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          env={**os.environ, "THISTLE_NO_UPDATE_CHECK": "1"})
 
 
 def succeeded(r: subprocess.CompletedProcess, what: str) -> bool:
@@ -243,6 +245,33 @@ with tempfile.TemporaryDirectory() as tmp:
     main.write_text("#include <thistle.hpp>\nint main() { thistle::App app({.title = \"x\"}); app.run(); }\n", encoding="utf-8")
     r = thistle("migrate", cwd=old)
     check("by hand" in r.stdout and "mount_default_paks" in r.stdout, "an unusual main.cpp is reported with the line to add")
+
+# the update check and `thistle update`
+if shutil.which("git"):
+    with tempfile.TemporaryDirectory() as _tmp:
+        _origin, _clone = Path(_tmp) / "origin", Path(_tmp) / "clone"
+        _origin.mkdir()
+        _git(_origin, "init", "-q", "-b", "main")
+        (_origin / "f.txt").write_text("one\n")
+        _git(_origin, "add", "-A"); _git(_origin, "commit", "-q", "-m", "one")
+        _git(Path(_tmp), "clone", "-q", str(_origin), str(_clone))
+        cli.ENGINE_ROOT = _clone
+        os.environ.pop("THISTLE_NO_UPDATE_CHECK", None)
+        check(cli._engine_behind() == 0, "an engine that's current is 0 commits behind")
+        (_origin / "f.txt").write_text("two\n")
+        _git(_origin, "commit", "-qam", "two")
+        (_origin / "f.txt").write_text("three\n")
+        _git(_origin, "commit", "-qam", "three")
+        check(cli._engine_behind() == 2, "two new commits upstream are noticed")
+        os.environ["THISTLE_NO_UPDATE_CHECK"] = "1"
+        check(cli._engine_behind() is None, "THISTLE_NO_UPDATE_CHECK turns the check off")
+        del os.environ["THISTLE_NO_UPDATE_CHECK"]
+        cli.cmd_update(None)
+        check((_clone / "f.txt").read_text().strip() == "three" and cli._engine_behind() == 0, "update brings the engine up to date")
+        cli.cmd_update(None)  # "already up to date" must not fail
+        shutil.rmtree(_origin)
+        check(cli._engine_behind() is None, "an unreachable server gives no answer instead of an error")
+        os.environ["THISTLE_NO_UPDATE_CHECK"] = "1"
 
 if failures:
     print(f"{failures} check(s) failed")

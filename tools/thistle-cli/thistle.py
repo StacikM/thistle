@@ -24,6 +24,7 @@ Commands:
     thistle pak --patch N --only FILE...   a patch pak that replaces single files of assets.pak
     thistle pak list|verify|unpack   look inside, check, or open a pak
     thistle migrate [--dry-run]      bring an older project up to what `thistle new` makes now
+    thistle update                   update the engine (this checkout) to the newest version
     thistle editor install           build tools/thistle-editor, put `thistle-editor` on PATH
     thistle editor update            pull the latest engine source, then rebuild+reinstall the editor
     thistle editor run               build (if needed) and run the editor without installing it
@@ -961,6 +962,53 @@ def cmd_migrate(args) -> None:
     print("next: `thistle build` to check it still builds")
 
 
+# --- update ----------------------------------------------------------------
+
+def _git_out(*args: str, timeout: float = 10) -> "str | None":
+    try:
+        r = subprocess.run(["git", "-C", str(ENGINE_ROOT), *args], capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _engine_behind() -> "int | None":
+    """How many commits the engine checkout is behind the branch it follows, or None when that can't be told: not a git
+    checkout, no network, a slow server (it gives up after 4 seconds), or THISTLE_NO_UPDATE_CHECK is set."""
+    if os.environ.get("THISTLE_NO_UPDATE_CHECK") or not (ENGINE_ROOT / ".git").exists():
+        return None
+    upstream = _git_out("rev-parse", "--abbrev-ref", "@{u}", timeout=5)
+    if not upstream or "/" not in upstream:
+        return None
+    remote, _, branch = upstream.partition("/")
+    if _git_out("fetch", "--quiet", remote, branch, timeout=4) is None:
+        return None
+    count = _git_out("rev-list", "--count", "HEAD..FETCH_HEAD", timeout=5)
+    return int(count) if count and count.isdigit() else None
+
+
+def _tell_if_behind() -> None:
+    behind = _engine_behind()
+    if behind:
+        print(f"thistle: the engine is {behind} commit{'s' if behind != 1 else ''} behind. Run `thistle update` to get "
+              "them (THISTLE_NO_UPDATE_CHECK=1 turns this check off).", file=sys.stderr)
+
+
+def cmd_update(args) -> None:
+    before = _git_out("rev-parse", "HEAD")
+    _update_engine()
+    after = _git_out("rev-parse", "HEAD")
+    if before == after:
+        print("the engine is already up to date")
+        return
+    print(f"updated the engine at {ENGINE_ROOT}")
+    log = _git_out("log", "--oneline", "-n", "15", f"{before}..{after}") if before else None
+    if log:
+        print("what's new:\n" + "\n".join("  " + line for line in log.splitlines()))
+    print("next: in a game project, `thistle migrate` brings its files up to date, and `thistle editor install` rebuilds the editor.")
+
+
 # --- main --------------------------------------------------------------
 
 def main() -> None:
@@ -1065,6 +1113,8 @@ def main() -> None:
     p_migrate.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
     p_migrate.set_defaults(func=cmd_migrate)
 
+    sub.add_parser("update", help="update the engine (this checkout) to the newest version").set_defaults(func=cmd_update)
+
     p_editor = sub.add_parser("editor", help="install/update/run the Thistle Editor (tools/thistle-editor)")
     esub = p_editor.add_subparsers(dest="editor_cmd", required=True)
     esub.add_parser("install", help="build the editor and put `thistle-editor` on your PATH").set_defaults(func=cmd_editor)
@@ -1075,6 +1125,8 @@ def main() -> None:
     p_erun.set_defaults(func=cmd_editor)
 
     args = parser.parse_args()
+    if args.func not in (cmd_update,) and not (args.command == "editor" and getattr(args, "editor_cmd", "") == "update"):
+        _tell_if_behind()
     args.func(args)
 
 
