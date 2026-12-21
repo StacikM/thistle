@@ -769,7 +769,14 @@ void lock_mouse(bool locked);
 bool mouse_locked();
 void show_mouse(bool visible);
 
-void set_fullscreen(bool fullscreen);
+// How set_fullscreen() fills the screen.
+// Borderless: a borderless window covering the monitor. Alt-tab is instant, and the desktop's always-on-top
+//   windows (a video's picture-in-picture, overlays) stay on top of the game.
+// Exclusive: the game takes over the display (Windows/D3D11, through the swap chain's full-screen state; on other
+//   platforms it is Borderless). Alt-tab leaves it and minimizes the game; it comes back when the window is focused
+//   again. The display mode stays the desktop's.
+enum class FullscreenMode { Borderless, Exclusive };
+void set_fullscreen(bool fullscreen, FullscreenMode mode = FullscreenMode::Borderless);
 bool is_fullscreen();
 
 // Closes the window at the end of this frame (App::run() then returns).
