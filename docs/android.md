@@ -2,7 +2,7 @@
 
 Android is the hardest platform this engine targets, for one reason: there is no `main()`. iOS, Windows, macOS, Linux all eventually call into a process entry point that your code owns. Android loads your engine as a shared library and jumps straight into a callback — everything here exists to paper over that difference so your game code doesn't have to know about it.
 
-**Status: builds, links, packages, installs, and runs on two physical devices (Android 9 and 13) without crashing, including taps and swipes. Asset loading (textures, fonts, audio, tilemaps) is implemented but verified by code and build only.** Read this whole page before shipping anything on Android; there are real gaps, not just theoretical ones.
+**Status: builds, links, packages, installs, and runs on two physical devices (Android 9 and 13) without crashing, including taps and swipes. Asset loading: text and sound are confirmed by the owner playing a 2D game on a Galaxy Tab S6 Lite; textures and tilemaps are verified by code and build only.** Read this whole page before shipping anything on Android; there are real gaps, not just theoretical ones.
 
 ## The one thing you need to know: THISTLE_MAIN
 
@@ -97,7 +97,7 @@ Run on an arm64-v8a emulator (Pixel 6 profile, Android 14) via the steps above:
 
 ## What's not verified
 
-- **Rendering looks right on real hardware, but only one rendered frame has been looked at by a person.** The smoketest was run on two physical devices: a Galaxy A8+ (2018, Android 9, Mali) and a Galaxy Tab S6 Lite (SM-P615, Android 13, arm64). Both start, stay alive, and survive taps and swipes. On the A8+ the owner saw the blue rect drawn. The owner has since tested 2D rendering on the Galaxy Tab S6 Lite (SM-P615, the LTE model; Android 13 / One UI 5.1, April 2025 security patch; 1200×2000 screen) and reports it works; that report is the only record of it here (what was drawn isn't written down, so the exact screens are unknown). Nothing here has checked textures, text, or sound actually appearing, because the smoketest ships without its optional test assets.
+- **Rendering has been seen working on real hardware, but thinly.** The smoketest was run on two physical devices: a Galaxy A8+ (2018, Android 9, Mali) and a Galaxy Tab S6 Lite (SM-P615, Android 13, arm64). Both start, stay alive, and survive taps and swipes. On the A8+ the owner saw the blue rect drawn. The owner has since tested 2D rendering on the Galaxy Tab S6 Lite (SM-P615, the LTE model; Android 13 / One UI 5.1, April 2025 security patch; 1200×2000 screen) and reports it works: they played a real 2D game on it, with text and sound. That report is the only record of it here, so which screens, and whether the game used image textures, isn't written down. The smoketest itself ships without its optional test assets, so it never checked textures, text or sound; the owner's game on the tablet is the only evidence that text and sound work on a device, and nothing says whether image textures do.
 
   The earlier "GPU rendering is broken" finding came from an emulator and was a different bug, which is still unexplained there. On real devices the failures were two engine bugs, both fixed:
 
