@@ -97,7 +97,7 @@ Run on an arm64-v8a emulator (Pixel 6 profile, Android 14) via the steps above:
 
 ## What's not verified
 
-- **Rendering looks right on real hardware, but only one rendered frame has been looked at by a person.** The smoketest was run on two physical devices: a Galaxy A8+ (2018, Android 9, Mali) and a Galaxy Tab S6 Lite (SM-P615, Android 13, arm64). Both start, stay alive, and survive taps and swipes. On the A8+ the owner saw the blue rect drawn. The Tab S6 Lite run is verified by logcat (no crash, no shader errors), not by anyone looking at its screen. Nothing here has checked textures, text, or sound actually appearing, because the smoketest ships without its optional test assets.
+- **Rendering looks right on real hardware, but only one rendered frame has been looked at by a person.** The smoketest was run on two physical devices: a Galaxy A8+ (2018, Android 9, Mali) and a Galaxy Tab S6 Lite (SM-P615, Android 13, arm64). Both start, stay alive, and survive taps and swipes. On the A8+ the owner saw the blue rect drawn. The owner has since tested 2D rendering on the Galaxy Tab S6 Lite (SM-P615, the LTE model; Android 13 / One UI 5.1, April 2025 security patch; 1200×2000 screen) and reports it works; that report is the only record of it here (what was drawn isn't written down, so the exact screens are unknown). Nothing here has checked textures, text, or sound actually appearing, because the smoketest ships without its optional test assets.
 
   The earlier "GPU rendering is broken" finding came from an emulator and was a different bug, which is still unexplained there. On real devices the failures were two engine bugs, both fixed:
 
