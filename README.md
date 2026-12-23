@@ -168,7 +168,7 @@ There's also the older "minor 3D" mode on `Frame` (`camera3d`, `cube`, `sphere3d
 | **Windows** | D3D11 | The 3D demos, the 3D templates and the editor were run by the owner on Windows 11 with an RTX 4070 Super and reported working. |
 | **Linux** | OpenGL (GLCore) | Every 3D feature was run and screenshotted under Xvfb with Mesa's software renderer (llvmpipe) — not a GPU driver. |
 | **iOS** | Metal | Supported by the engine (only a Mac can build for it). Not built in CI, and 3D hasn't been run on an iPhone or iPad. See [building.md](docs/building.md). |
-| **Android** | GLES3 | Builds, links and packages into a real APK with no Gradle. **2D rendering has been tested on a Samsung Galaxy Tab S6 Lite** (SM-P615, Android 13, 1200×2000); 3D, textures, text and sound on a device are not verified — see [android.md](docs/android.md). |
+| **Android** | GLES3 | Builds, links and packages into a real APK with no Gradle. **2D rendering has been tested on a Samsung Galaxy Tab S6 Lite** (SM-P615, Android 13, 1200×2000); the owner played a 2D game on it with text and sound; textures and 3D on a device are not verified — see [android.md](docs/android.md). |
 | **Web** | GLES3 | In principle. Nobody has tried it. |
 
 CI builds the engine, the examples, the editor and the templates on real **macOS, Windows and Linux** runners on every push — with the optional modules off and on — and runs the headless test suites. CI has no GPU, so anything visual is still checked by a person (or by a screenshot) on real hardware. [docs/3d.md](docs/3d.md#whats-been-verified) has the full list of what's been checked where.
@@ -395,7 +395,7 @@ Know this before you invest a week in it:
 - **It is not Unreal.** It's not even close. Lighting is classic — a sun with shadows, point and spot lights, sky-colored ambient. PBR applies to materials that ask for it and to glTF models. There are no environment reflections, no global illumination and no material editor.
 - **The editor places things and paints blocks.** It doesn't script, animate or build a game for you.
 - **The 3D renderer hasn't been run on a phone or the web yet**, and on a Mac only the templates and the editor have been.
-- **Android is only verified for 2D rendering**, on one tablet (Galaxy Tab S6 Lite, Android 13); 3D and sound on a device haven't been checked, and the web build is untested.
+- **Android is only verified for 2D rendering**, on one tablet (Galaxy Tab S6 Lite, Android 13); 3D and textures on a device haven't been checked, and the web build is untested.
 - **In-app purchases are StoreKit only** (iOS / macOS) — read [iap.md](docs/iap.md)'s verification section before you assume a purchase has ever gone through.
 - **The networking layer is TCP client/server** with a deliberately limited scope — read [networking.md](docs/networking.md)'s scope section before you plan a game around it.
 
