@@ -739,7 +739,11 @@ PipelineSet window_pipelines() {
 void render_scene(const PassRecord& pass, int fb_w, int fb_h, const PipelineSet& P, bool offscreen) {
     const ViewRect rect = pass_rect(pass, fb_w, fb_h);
     const int vx = offscreen ? 0 : rect.x, vy = offscreen ? 0 : rect.y;
-    const int vw = rect.w, vh = rect.h;
+    int vw = rect.w, vh = rect.h;
+    if (offscreen) { // its image can be bigger or smaller than the window (PostSettings::render_scale)
+        const RenderState::HdrTarget& t = g_three.hdr_targets[static_cast<size_t>(pass.hdr_target)];
+        vw = t.w, vh = t.h;
+    }
     if (vw <= 0 || vh <= 0) return;
     sg_apply_viewport(vx, vy, vw, vh, true);
     sg_apply_scissor_rect(vx, vy, vw, vh, true);
@@ -1547,7 +1551,10 @@ void fullscreen_pass(sg_pipeline pip, const HdrTarget::Level& target, bool load,
 // Draws this render() into its HDR image, then builds the bloom from it.
 void render_hdr(PassRecord& pass, size_t target_index, int fb_w, int fb_h) {
     const ViewRect rect = pass_rect(pass, fb_w, fb_h);
-    HdrTarget& t = ensure_hdr_target(target_index, rect.w, rect.h, pass.post.bloom, pass.post.ssao);
+    const float scale = std::clamp(pass.post.render_scale, 0.5f, 2.0f);
+    const int limit = sg_query_limits().max_image_size_2d;
+    const auto scaled = [&](int size) { return std::clamp(static_cast<int>(std::lround(static_cast<float>(size) * scale)), 1, limit); };
+    HdrTarget& t = ensure_hdr_target(target_index, scaled(rect.w), scaled(rect.h), pass.post.bloom, pass.post.ssao);
     pass.hdr_target = static_cast<int>(target_index);
 
     sg_pass scene = {};
@@ -1619,7 +1626,7 @@ void composite_hdr(const PassRecord& pass, int fb_w, int fb_h) {
     set4(vs.flags, sg_query_features().origin_top_left ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
     sg_apply_uniforms(UB_post_vs_params, SG_RANGE(vs));
     post_composite_params_t p = {};
-    set4(p.extra, ao ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    set4(p.extra, ao ? 1.0f : 0.0f, pass.post.antialias ? 1.0f : 0.0f, 1.0f / static_cast<float>(rect.w), 1.0f / static_cast<float>(rect.h));
     set4(p.grade, std::max(pass.post.exposure, 0.0f), static_cast<float>(static_cast<int>(pass.post.tonemap)),
          std::max(pass.post.bloom_intensity, 0.0f), bloom ? 1.0f : 0.0f);
     sg_apply_uniforms(UB_post_composite_params, SG_RANGE(p));
@@ -1766,7 +1773,7 @@ void three_setup() {
     lin.min_filter = SG_FILTER_LINEAR;
     lin.mag_filter = SG_FILTER_LINEAR;
     lin.mipmap_filter = SG_FILTER_LINEAR;
-    lin.max_anisotropy = 4;
+    lin.max_anisotropy = 16; // floors and walls seen at a shallow angle stay sharp; nearly free on any GPU of the last 15 years
     lin.label = "three-linear";
     s.sampler_linear = sg_make_sampler(&lin);
 
