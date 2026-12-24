@@ -2392,6 +2392,9 @@ struct PostSettings {
     bool ssao = false;            // darken creases and where things meet (ambient occlusion, from depth)
     float ssao_radius = 0.6f;     // how far, in world units, something can be and still shade a point
     float ssao_intensity = 1.0f;  // 0 = none, 2 = heavy
+    bool antialias = false;       // smooth jagged edges (FXAA): cheap, and nothing else does it while post is on
+    float render_scale = 1.0f;    // draw the 3D scene at this many times the window's size (0.5 to 2), then fit it:
+                                  // above 1 is sharper and steadier, below 1 is faster; the cost goes with its square
 };
 
 // A 3D scene. Settings (sun, sky, ambient) stay until you change them; draw

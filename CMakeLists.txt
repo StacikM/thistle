@@ -749,6 +749,9 @@ if(THISTLE_BUILD_SMOKETEST)
     add_executable(thistle_ssao_smoketest examples/ssao_smoketest.cpp)
     target_link_libraries(thistle_ssao_smoketest PRIVATE thistle)
 
+    add_executable(thistle_post_smoketest examples/post_smoketest.cpp)
+    target_link_libraries(thistle_post_smoketest PRIVATE thistle)
+
     # Prints a .scene.json as Scene3D loads it; the Unity importer's test uses it.
     add_executable(thistle_scene_dump examples/scene_dump.cpp)
     target_link_libraries(thistle_scene_dump PRIVATE thistle)
@@ -844,6 +847,8 @@ if(THISTLE_BUILD_SMOKETEST)
                 # Fills the glyph atlas mid-frame (see the file); xvfb-run because it opens a window.
                 add_test(NAME atlas_smoketest COMMAND ${THISTLE_XVFB_RUN} -a "$<TARGET_FILE:thistle_atlas_smoketest>")
                 set_tests_properties(atlas_smoketest PROPERTIES TIMEOUT 120 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+                add_test(NAME post_smoketest COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_post.py" "$<TARGET_FILE:thistle_post_smoketest>")
+                set_tests_properties(post_smoketest PROPERTIES TIMEOUT 300)
                 add_test(NAME ssao_smoketest COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ssao.py" "$<TARGET_FILE:thistle_ssao_smoketest>")
                 set_tests_properties(ssao_smoketest PROPERTIES TIMEOUT 180)
             endif()

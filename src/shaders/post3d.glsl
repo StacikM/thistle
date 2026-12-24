@@ -131,16 +131,25 @@ vec3 world_at(vec2 uv, float d) {
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
+// The centre of the depth texel a point falls in. A depth belongs to that
+// exact spot: rebuilding its position from anywhere else in the texel puts the
+// point off its surface.
+vec2 texel_center(vec2 uv) { return (floor(uv / texel.xy) + 0.5) * texel.xy; }
+
 void main() {
-    float d = depth_at(v_uv);
-    if (d >= 0.99999) { frag_color = vec4(1.0); return; } // sky
-    vec3 p = world_at(v_uv, d);
     vec2 o = texel.xy;
+    // This image is half size, so its pixel centres land exactly on the corner
+    // between four depth texels, where rounding picks a different one from row
+    // to row (black stripes across floors). Half a texel back is never on an edge.
+    vec2 c = texel_center(v_uv - 0.5 * o);
+    float d = depth_at(c);
+    if (d >= 0.99999) { frag_color = vec4(1.0); return; } // sky
+    vec3 p = world_at(c, d);
     // The flatter-looking neighbour on each axis, so a silhouette edge doesn't give a wild normal.
-    float dxp = depth_at(v_uv + vec2(o.x, 0.0)), dxn = depth_at(v_uv - vec2(o.x, 0.0));
-    float dyp = depth_at(v_uv + vec2(0.0, o.y)), dyn = depth_at(v_uv - vec2(0.0, o.y));
-    vec3 ddx = abs(dxp - d) < abs(dxn - d) ? world_at(v_uv + vec2(o.x, 0.0), dxp) - p : p - world_at(v_uv - vec2(o.x, 0.0), dxn);
-    vec3 ddy = abs(dyp - d) < abs(dyn - d) ? world_at(v_uv + vec2(0.0, o.y), dyp) - p : p - world_at(v_uv - vec2(0.0, o.y), dyn);
+    float dxp = depth_at(c + vec2(o.x, 0.0)), dxn = depth_at(c - vec2(o.x, 0.0));
+    float dyp = depth_at(c + vec2(0.0, o.y)), dyn = depth_at(c - vec2(0.0, o.y));
+    vec3 ddx = abs(dxp - d) < abs(dxn - d) ? world_at(c + vec2(o.x, 0.0), dxp) - p : p - world_at(c - vec2(o.x, 0.0), dxn);
+    vec3 ddy = abs(dyp - d) < abs(dyn - d) ? world_at(c + vec2(0.0, o.y), dyp) - p : p - world_at(c - vec2(0.0, o.y), dyn);
     vec3 n = normalize(cross(ddx, ddy));
     vec3 to_cam = normalize((inv_view_proj * vec4(0.0, 0.0, -1.0, 1.0)).xyz / (inv_view_proj * vec4(0.0, 0.0, -1.0, 1.0)).w - p);
     if (dot(n, to_cam) < 0.0) n = -n;
@@ -155,7 +164,7 @@ void main() {
         float t = (float(i) + 0.5) / float(N);
         float a = angle0 + float(i) * 2.399963; // golden angle
         vec2 off = vec2(cos(a), sin(a)) * (px * (0.2 + 0.8 * t)) * o;
-        vec2 uv = v_uv + off;
+        vec2 uv = texel_center(c + off);
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) continue;
         float sd = depth_at(uv);
         if (sd >= 0.99999) continue;
@@ -194,7 +203,7 @@ void main() {
 @fs post_composite_fs
 layout(binding=1) uniform post_composite_params {
     vec4 grade; // x = exposure, y = tonemap (0 none, 1 Reinhard, 2 ACES), z = bloom intensity, w = bloom on (0/1)
-    vec4 extra; // x = ambient occlusion on (0/1)
+    vec4 extra; // x = ambient occlusion on (0/1), y = smooth edges (0/1), zw = size of one window pixel in uv
 };
 layout(binding=0) uniform texture2D scene_tex;
 layout(binding=1) uniform texture2D bloom_tex;
@@ -208,22 +217,95 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
-void main() {
-    vec4 scene = texture(sampler2D(scene_tex, post_smp), v_uv);
-    vec3 c = pow(max(scene.rgb, vec3(0.0)), vec3(2.2));
-    if (grade.w > 0.5) {
-        c += texture(sampler2D(bloom_tex, post_smp), v_uv).rgb * grade.z;
-    }
-    if (extra.x > 0.5) c *= texture(sampler2D(ssao_tex, post_smp), v_uv).r;
+vec3 tonemap(vec3 c) {
     c *= grade.x;
-    if (grade.y > 1.5) {
-        c = aces(c);
-    } else if (grade.y > 0.5) {
-        c = c / (1.0 + c);
-    } else {
-        c = clamp(c, 0.0, 1.0);
+    if (grade.y > 1.5) return aces(c);
+    if (grade.y > 0.5) return c / (1.0 + c);
+    return clamp(c, 0.0, 1.0);
+}
+
+// The finished picture at one place: bloom, occlusion, tonemap, gamma.
+vec4 graded(vec2 uv) {
+    vec4 scene = textureLod(sampler2D(scene_tex, post_smp), uv, 0.0);
+    vec3 c = pow(max(scene.rgb, vec3(0.0)), vec3(2.2));
+    if (grade.w > 0.5) c += textureLod(sampler2D(bloom_tex, post_smp), uv, 0.0).rgb * grade.z;
+    if (extra.x > 0.5) c *= textureLod(sampler2D(ssao_tex, post_smp), uv, 0.0).r;
+    return vec4(pow(tonemap(c), vec3(1.0 / 2.2)), scene.a);
+}
+
+// How bright a place looks on screen. Edges are judged after the tonemap (a
+// lamp against a wall is a huge step in the HDR image and a small one on
+// screen), without bloom and occlusion, which have no hard edges of their own.
+float luma(vec2 uv) {
+    vec3 c = pow(max(textureLod(sampler2D(scene_tex, post_smp), uv, 0.0).rgb, vec3(0.0)), vec3(2.2));
+    return dot(pow(tonemap(c), vec3(1.0 / 2.2)), vec3(0.299, 0.587, 0.114));
+}
+
+// FXAA (after Timothy Lottes' FXAA 3.11, quality path): finds the edge a pixel
+// sits on, walks along it both ways to its ends, and from how far along it is
+// works out how much of the pixel the other side covers. That turns a
+// staircase into a smooth slope, and leaves pixels that aren't on an edge alone.
+vec4 smoothed(vec2 uv) {
+    vec2 px = extra.zw;
+    float m = luma(uv);
+    float n = luma(uv + vec2(0.0, -px.y)), s = luma(uv + vec2(0.0, px.y));
+    float w = luma(uv + vec2(-px.x, 0.0)), e = luma(uv + vec2(px.x, 0.0));
+    float hi = max(m, max(max(n, s), max(w, e))), lo = min(m, min(min(n, s), min(w, e)));
+    float range = hi - lo;
+    if (range < max(0.0312, hi * 0.125)) return graded(uv);
+
+    float nw = luma(uv - px), se = luma(uv + px);
+    float ne = luma(uv + vec2(px.x, -px.y)), sw = luma(uv + vec2(-px.x, px.y));
+    float across_h = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
+    float across_v = abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+    bool horizontal = across_h >= across_v;
+
+    float l1 = horizontal ? n : w, l2 = horizontal ? s : e;
+    float g1 = abs(l1 - m), g2 = abs(l2 - m);
+    vec2 side = horizontal ? vec2(0.0, px.y) : vec2(px.x, 0.0); // towards the other side of the edge
+    float edge_luma = 0.5 * (l2 + m);
+    if (g1 >= g2) {
+        side = -side;
+        edge_luma = 0.5 * (l1 + m);
     }
-    frag_color = vec4(pow(c, vec3(1.0 / 2.2)), scene.a);
+    float enough = 0.25 * max(g1, g2);
+
+    vec2 along = horizontal ? vec2(px.x, 0.0) : vec2(0.0, px.y);
+    vec2 on_edge = uv + 0.5 * side;
+    float walk_a = 1.0, walk_b = 1.0, end_a = 0.0, end_b = 0.0;
+    bool done_a = false, done_b = false;
+    for (int i = 0; i < 10; ++i) {
+        if (!done_a) {
+            end_a = luma(on_edge - along * walk_a) - edge_luma;
+            done_a = abs(end_a) >= enough;
+        }
+        if (!done_b) {
+            end_b = luma(on_edge + along * walk_b) - edge_luma;
+            done_b = abs(end_b) >= enough;
+        }
+        if (done_a && done_b) break;
+        float stride = i < 4 ? 1.0 : (i < 7 ? 2.0 : 4.0);
+        if (!done_a) walk_a += stride;
+        if (!done_b) walk_b += stride;
+    }
+    bool a_nearer = walk_a < walk_b;
+    float nearest = min(walk_a, walk_b);
+    float cover = 0.5 - nearest / (walk_a + walk_b);
+    // Only when this pixel is on the side that the near end of the edge gives way to.
+    if (((a_nearer ? end_a : end_b) < 0.0) == (m < edge_luma)) cover = 0.0;
+
+    // Specks and lines thinner than a pixel have no edge to follow: soften those a little.
+    float around = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
+    float speck = smoothstep(0.0, 1.0, clamp(abs(around - m) / range, 0.0, 1.0));
+    cover = max(cover, speck * speck * 0.5);
+
+    // Blended from two finished pixels, not one shifted read of the HDR image,
+    // where a bright lamp would swamp the mix and keep its jagged outline.
+    return mix(graded(uv), graded(uv + side), cover);
+}
+
+void main() {
+    frag_color = extra.y > 0.5 ? smoothed(v_uv) : graded(v_uv);
 }
 @end
 
