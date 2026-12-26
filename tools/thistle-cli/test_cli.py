@@ -5,6 +5,7 @@ standard library only, like the CLI. Makes projects in a temporary folder
 and never builds them (that's what CI's template targets are for)."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -272,6 +273,88 @@ if shutil.which("git"):
         _git(_clone, "remote", "set-url", "origin", str(Path(_tmp) / "nowhere"))
         check(cli._engine_behind() is None, "an unreachable server gives no answer instead of an error")
         os.environ["THISTLE_NO_UPDATE_CHECK"] = "1"
+
+# the terminal side: colour, help, typos, the progress bar and the menu
+import io
+import contextlib
+import importlib
+tui = importlib.import_module("tui")
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    r = thistle(cwd=root)
+    commands = set(cli.build_parser()._subparsers._group_actions[0].choices)
+    listed = {name for _, items in cli.HELP_GROUPS for name, _ in items}
+    check(r.returncode == 0 and "Examples" in r.stdout and "\033" not in r.stdout, "`thistle` with nothing piped prints the help, uncoloured")
+    check(commands == listed, f"the help lists every command (missing {sorted(commands - listed)}, unknown {sorted(listed - commands)})")
+    check(all(name in r.stdout for name in commands), "and prints each of them")
+    r = thistle("bild", cwd=root)
+    check(r.returncode == 2 and "Did you mean `build`?" in r.stderr, "a typo gets a suggestion")
+    r = thistle("zzzzzz", cwd=root)
+    check(r.returncode == 2 and "--help" in r.stderr and "Did you mean" not in r.stderr, "nonsense gets pointed at --help")
+
+check(tui.parse_progress("[12/96] Building CXX object a/b.o") == (12 / 96, "Building CXX object a/b.o"), "a ninja progress line is understood")
+check(tui.parse_progress("[ 45%] Linking CXX executable x") == (0.45, "Linking CXX executable x"), "and a make one")
+check(tui.parse_progress("warning: something") is None, "and anything else isn't progress")
+os.environ["NO_COLOR"] = "1"
+check(tui.paint("x", "red") == "x", "NO_COLOR keeps text plain")
+del os.environ["NO_COLOR"]
+os.environ["THISTLE_COLOR"] = "1"
+check(tui.paint("x", "red") == "\033[31mx\033[0m", "THISTLE_COLOR=1 turns colour on")
+del os.environ["THISTLE_COLOR"]
+check(tui.paint("x", "red") == "x", "and piped output is plain")
+check(tui.suggest("moduls", ["modules", "enable"]) == "modules" and tui.suggest("qqq", ["modules"]) is None, "suggestions need to be close")
+
+with tempfile.TemporaryDirectory() as tmp:
+    log = Path(tmp) / "out" / "build.log"
+    good = [sys.executable, "-c", "print('[1/2] Building a.o'); print('[2/2] Linking x')"]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = tui.run_condensed(good, "Building demo", log, force=True)
+    check(code == 0 and "Building demo" in buf.getvalue() and "Linking x" in log.read_text(encoding="utf-8"), "a condensed build succeeds and keeps the output in a log")
+    bad = [sys.executable, "-c", "import sys; print('[1/2] Building a.o'); print('a.cpp:3: error: boom'); sys.exit(3)"]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = tui.run_condensed(bad, "Building demo", log, force=True)
+    check(code == 3 and "error: boom" in buf.getvalue() and str(log) in buf.getvalue(), "a failed one returns its exit code, shows the error, and says where the log is")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = tui.run_condensed(good, "Building demo", log, verbose=True)
+    check(code == 0 and "[1/2] Building a.o" in buf.getvalue(), "--verbose shows the command's own output")
+
+if os.name != "nt":
+    import pty
+    import select
+    import time
+
+    def on_a_terminal(argv, keys, cwd):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(cwd)
+            os.execvpe(argv[0], argv, dict(os.environ, TERM="xterm", THISTLE_NO_UPDATE_CHECK="1"))
+        out, sent, start = b"", False, time.time()
+        while time.time() - start < 20:
+            if select.select([fd], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                out += chunk
+            if not sent and time.time() - start > 1.0:
+                for key in keys:
+                    os.write(fd, key)
+                    time.sleep(0.25)
+                sent = True
+        _, status = os.waitpid(pid, 0)
+        return os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        code, out = on_a_terminal([sys.executable, str(CLI)], [b"\x1b[B", b"\x1b[A", b"q"], tmp)
+        check(code == 0 and "What do you want to do?" in out and "New project" in out, "on a terminal, `thistle` shows the menu, and q leaves it")
+        check(out.count("What do you want to do?") >= 3 and re.search(r"\033\[\d+A", out) is not None and "\033[36" in out, "arrow keys redraw it in place (cursor moved up), coloured")
+        code, out = on_a_terminal([sys.executable, str(CLI)], [b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\r"], tmp)
+        check(code == 0 and "unknown command" not in out and "Examples" in out, "choosing Help from the menu prints the help")
 
 if failures:
     print(f"{failures} check(s) failed")
