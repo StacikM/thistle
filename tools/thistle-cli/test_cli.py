@@ -331,22 +331,39 @@ if os.name != "nt":
         if pid == 0:
             os.chdir(cwd)
             os.execvpe(argv[0], argv, dict(os.environ, TERM="xterm", THISTLE_NO_UPDATE_CHECK="1"))
-        out, sent, start = b"", False, time.time()
-        while time.time() - start < 20:
-            if select.select([fd], [], [], 0.2)[0]:
-                try:
-                    chunk = os.read(fd, 65536)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                out += chunk
-            if not sent and time.time() - start > 1.0:
-                for key in keys:
-                    os.write(fd, key)
-                    time.sleep(0.25)
-                sent = True
-        _, status = os.waitpid(pid, 0)
+        out = b""
+
+        def drain(seconds):
+            # Always keep reading: a terminal's buffer is small (macOS's is about a kilobyte), and a program writing to a
+            # full one waits, so a test that only reads now and then deadlocks itself.
+            nonlocal out
+            end = time.time() + seconds
+            while time.time() < end:
+                if select.select([fd], [], [], 0.05)[0]:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except OSError:
+                        return False
+                    if not chunk:
+                        return False
+                    out += chunk
+            return True
+
+        alive = drain(1.0)
+        for key in keys:
+            if not alive:
+                break
+            os.write(fd, key)
+            alive = drain(0.3)
+        deadline = time.time() + 8
+        while alive and time.time() < deadline:
+            alive = drain(0.2)
+        import signal
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if not done:  # it didn't leave by itself: that's a failure, but never a hang
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            return -1, out.decode("utf-8", "replace")
         return os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace")
 
     with tempfile.TemporaryDirectory() as tmp:

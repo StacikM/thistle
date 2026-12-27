@@ -247,7 +247,7 @@ def read_key() -> str:
             return "esc"
         return {"\n": "enter", "\r": "enter", "\x03": "esc"}.get(ch, ch)
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        termios.tcsetattr(fd, termios.TCSANOW, old)
 
 
 def choose(title: str, options: list, hint: str = "") -> "int | None":
