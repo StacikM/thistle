@@ -38,6 +38,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tui  # noqa: E402  (colour, progress and menus; see tui.py)
+
 # tools/thistle-cli/thistle.py -> engine root is two directories up.
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = Path(__file__).resolve().parent / "templates"
@@ -47,7 +50,7 @@ VALID_SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def die(msg: str) -> "None":
-    print(f"thistle: error: {msg}", file=sys.stderr)
+    print(f"thistle: {tui.paint('error:', 'red', 'bold', stream=sys.stderr)} {msg}", file=sys.stderr)
     sys.exit(1)
 
 
@@ -90,6 +93,20 @@ def run(cmd: list) -> None:
         die(f"`{cmd[0]}` isn't installed, or isn't on your PATH. " + MISSING_TOOL_HINTS.get(cmd[0], ""))
     if result.returncode != 0:
         sys.exit(result.returncode)
+
+
+def run_build(cmd: list, label: str, log_dir: Path, verbose: bool = False) -> None:
+    """Like run(), for the long cmake steps: on a terminal it shows a progress bar and keeps the output in a log file
+    (printing the end of it if the step fails); piped, or with --verbose, it's run() exactly."""
+    if verbose or not tui.interactive():
+        run(cmd)
+        return
+    try:
+        code = tui.run_condensed(cmd, label, log_dir / "thistle-build.log")
+    except FileNotFoundError:
+        die(f"`{cmd[0]}` isn't installed, or isn't on your PATH. " + MISSING_TOOL_HINTS.get(cmd[0], ""))
+    if code != 0:
+        sys.exit(code)
 
 
 def hand_over(argv: list) -> None:
@@ -299,17 +316,20 @@ def cmd_build(args) -> None:
         build_dir = root / "build-server"
         _drop_foreign_cmake_cache(build_dir)
         if not (build_dir / "CMakeCache.txt").exists():
-            run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", "-DTHISTLE_SERVER_ONLY=ON", *_configure_speedups()])
-        run(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2),
-             "--target", f"{name}-server"])
+            run_build(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", "-DTHISTLE_SERVER_ONLY=ON", *_configure_speedups()],
+                      "Configuring server", build_dir, getattr(args, "verbose", False))
+        run_build(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2),
+                   "--target", f"{name}-server"], "Building server", build_dir, getattr(args, "verbose", False))
         return
     build_dir = root / "build"
     _drop_foreign_cmake_cache(build_dir)
     if not (build_dir / "CMakeCache.txt").exists():
-        run(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", *_configure_speedups()])
+        run_build(["cmake", "-S", str(root), "-B", str(build_dir), f"-DCMAKE_BUILD_TYPE={config}", *_configure_speedups()],
+                  "Configuring", build_dir, getattr(args, "verbose", False))
     # All cores: without it Make builds one file at a time, and the first
     # build (the whole engine) takes many times longer than it needs to.
-    run(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2)])
+    run_build(["cmake", "--build", str(build_dir), "--config", config, "--parallel", str(os.cpu_count() or 2)],
+              f"Building {read_project(root)['name']} ({config})", build_dir, getattr(args, "verbose", False))
     # On Windows CMake's default is a Visual Studio generator, so the build
     # folder holds a .sln; say where, because nothing else does.
     solutions = sorted(build_dir.glob("*.sln"))
@@ -436,8 +456,8 @@ def _build_editor() -> Path:
     build_dir = editor_dir / "build"
     _drop_foreign_cmake_cache(build_dir)
     if not (build_dir / "CMakeCache.txt").exists():
-        run(["cmake", "-S", str(editor_dir), "-B", str(build_dir)])
-    run(["cmake", "--build", str(build_dir), "--parallel", str(os.cpu_count() or 2)])
+        run_build(["cmake", "-S", str(editor_dir), "-B", str(build_dir)], "Configuring the editor", build_dir)
+    run_build(["cmake", "--build", str(build_dir), "--parallel", str(os.cpu_count() or 2)], "Building the editor", build_dir)
     # "Debug" matches what a multi-config generator (Visual Studio, Xcode)
     # produces when no --config is passed to the build step above.
     exe = _find_executable(build_dir, "thistle_editor", "Debug")
@@ -596,9 +616,8 @@ def _project_reads_module(root: Path, option: str) -> bool:
 def cmd_modules(args) -> None:
     root = find_project_root(Path.cwd())
     enabled = read_project(root).get("modules", {})
-    for name, (_, description) in MODULES.items():
-        state = "on " if enabled.get(name) else "off"
-        print(f"  {state}  {name:<12} {description}")
+    tui.table([(tui.paint("on ", "green", "bold") if enabled.get(name) else tui.paint("off", "dim"), name, description)
+               for name, (_, description) in MODULES.items()])
 
 
 def _set_module(args, on: bool) -> None:
@@ -643,10 +662,11 @@ def _pak_tool() -> Path:
     build_dir = ENGINE_ROOT / "tools" / "thistle-pak" / "build"
     _drop_foreign_cmake_cache(build_dir)
     if not (build_dir / "CMakeCache.txt").exists():
-        run(["cmake", "-S", str(ENGINE_ROOT), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release",
-             "-DTHISTLE_SERVER_ONLY=ON", "-DTHISTLE_BUILD_SMOKETEST=OFF", *_configure_speedups()])
-    run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", str(os.cpu_count() or 2),
-         "--target", "thistle_pak"])
+        run_build(["cmake", "-S", str(ENGINE_ROOT), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release",
+                   "-DTHISTLE_SERVER_ONLY=ON", "-DTHISTLE_BUILD_SMOKETEST=OFF", *_configure_speedups()],
+                  "Configuring the pak tool", build_dir)
+    run_build(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", str(os.cpu_count() or 2),
+               "--target", "thistle_pak"], "Building the pak tool", build_dir)
     exe = _find_executable(build_dir, "thistle_pak", "Release")
     if not exe:
         die("built thistle_pak but couldn't find it — check the build output above")
@@ -941,9 +961,9 @@ def cmd_migrate(args) -> None:
         print("nothing to migrate: this project is already current")
         return
     for c in changes:
-        print(("would change: " if args.dry_run else "changed: ") + c)
+        print(tui.paint("would change" if args.dry_run else "changed", "green", "bold") + " " + c)
     for m in manual:
-        print("by hand: " + m)
+        print(tui.paint("by hand", "yellow", "bold") + " " + m)
     if args.dry_run:
         print("(dry run: nothing was written)")
         return
@@ -991,8 +1011,10 @@ def _engine_behind() -> "int | None":
 def _tell_if_behind() -> None:
     behind = _engine_behind()
     if behind:
-        print(f"thistle: the engine is {behind} commit{'s' if behind != 1 else ''} behind. Run `thistle update` to get "
-              "them (THISTLE_NO_UPDATE_CHECK=1 turns this check off).", file=sys.stderr)
+        print(tui.paint("thistle:", "yellow", "bold", stream=sys.stderr)
+              + f" the engine is {behind} commit{'s' if behind != 1 else ''} behind. Run "
+              + tui.paint("`thistle update`", "bold", stream=sys.stderr)
+              + " to get them (THISTLE_NO_UPDATE_CHECK=1 turns this check off).", file=sys.stderr)
 
 
 def cmd_update(args) -> None:
@@ -1000,9 +1022,9 @@ def cmd_update(args) -> None:
     _update_engine()
     after = _git_out("rev-parse", "HEAD")
     if before == after:
-        print("the engine is already up to date")
+        tui.ok("the engine is already up to date")
         return
-    print(f"updated the engine at {ENGINE_ROOT}")
+    tui.ok(f"updated the engine at {ENGINE_ROOT}")
     log = _git_out("log", "--oneline", "-n", "15", f"{before}..{after}") if before else None
     if log:
         print("what's new:\n" + "\n".join("  " + line for line in log.splitlines()))
@@ -1011,16 +1033,87 @@ def cmd_update(args) -> None:
 
 # --- main --------------------------------------------------------------
 
-def main() -> None:
-    # Output into a pipe (the Thistle Editor reads it that way) is UTF-8 on
-    # every OS. Otherwise Windows uses the locale's code page, and some of
-    # those (Japanese, for one) can't encode the "—" in these messages. And
-    # it goes out a line at a time: Python otherwise holds it back, so a
-    # "$ cmake ..." line came out after cmake's own output, not before it.
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure") and not stream.isatty():
-            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
+# --- help, typos and the menu ------------------------------------------------------
+
+HELP_GROUPS = [
+    ("Projects", [("new", "create a project (blank, fps, third-person, voxel, multiplayer)"),
+                  ("init", "make the current folder a project"),
+                  ("migrate", "bring an older project up to what `new` makes now"),
+                  ("import-unity", "convert a Unity project"),
+                  ("build-importer", "build the faster Rust Unity importer")]),
+    ("Build and ship", [("build", "build the game (--release, --server, --verbose)"),
+                        ("run", "build, then run it (--server for the dedicated server)"),
+                        ("pak", "pack the built game's assets into an encrypted assets.pak")]),
+    ("The project", [("version", "show, set or bump the version"),
+                     ("modules", "list the optional engine modules"),
+                     ("enable", "turn a module on (physics3d, debug_ui)"),
+                     ("disable", "turn a module off")]),
+    ("The engine", [("update", "update the engine to the newest version"),
+                    ("editor", "install, update or run the Thistle Editor")]),
+]
+HELP_EXAMPLES = ["thistle new mygame -t fps", "thistle run --release", "thistle pak init && thistle build --release && thistle pak",
+                 "thistle migrate --dry-run"]
+
+
+def print_help() -> None:
+    tui.heading("thistle: the Thistle engine's project tool")
+    print(tui.paint("usage:", "dim") + " thistle <command> [options]      " + tui.paint("thistle <command> -h", "dim") + " for a command's options\n")
+    width = max(len(name) for _, items in HELP_GROUPS for name, _ in items)
+    for group, items in HELP_GROUPS:
+        tui.heading(group)
+        tui.table([(tui.paint(name, "cyan", "bold") + " " * (width - len(name)), desc) for name, desc in items])
+        print()
+    tui.heading("Examples")
+    for example in HELP_EXAMPLES:
+        print("  " + tui.paint("$", "dim") + " " + example)
+    print("\n" + tui.paint("Run `thistle` with no command in a terminal for a menu.", "dim"))
+
+
+def _menu_argv() -> "list | None":
+    """The menu `thistle` shows by itself in a terminal. Returns the command line to run, or None to quit."""
+    root = find_project_root(Path.cwd(), required=False)
+    name = read_project(root)["name"] if root else None
+    tui.heading("thistle" + (f"  {tui.paint('·', 'dim')}  {name}" if name else ""))
+    if name:
+        options = [("Run", "build and play the game"), ("Build", "build it (debug or release)"),
+                   ("Pack assets", "make assets.pak for the built game"), ("Update", "update the engine"),
+                   ("Modules", "list the optional engine modules"), ("Editor", "open the Thistle Editor"),
+                   ("Help", "all commands"), ("Quit", "")]
+    else:
+        options = [("New project", "make a game"), ("Update", "update the engine"), ("Editor", "open the Thistle Editor"),
+                   ("Help", "all commands"), ("Quit", "")]
+    pick = tui.choose("What do you want to do?", options)
+    if pick is None:
+        return None
+    label = options[pick][0]
+    if label == "Run":
+        mode = tui.choose("Run which build?", [("Debug", "fast to build, slower to run"), ("Release", "optimised")])
+        return None if mode is None else ["run"] + (["--release"] if mode == 1 else [])
+    if label == "Build":
+        mode = tui.choose("Build which?", [("Debug", "fast to build, slower to run"), ("Release", "optimised")])
+        return None if mode is None else ["build"] + (["--release"] if mode == 1 else [])
+    if label == "Pack assets":
+        return ["pak"]
+    if label == "Update":
+        return ["update"]
+    if label == "Modules":
+        return ["modules"]
+    if label == "Editor":
+        return ["editor", "run"]
+    if label == "Help":
+        return ["--help"]
+    if label == "New project":
+        title = tui.ask("Project name")
+        if not title:
+            return None
+        kinds = list(TEMPLATE_KINDS.items())
+        kind = tui.choose("Start from", [(k, v) for k, v in kinds])
+        return None if kind is None else ["new", title, "-t", kinds[kind][0]]
+    return None
+
+
+def build_parser() -> "argparse.ArgumentParser":
     parser = argparse.ArgumentParser(prog="thistle", description="Thistle engine project tool")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1055,12 +1148,14 @@ def main() -> None:
 
     p_build = sub.add_parser("build", help="configure + build the project in the current directory")
     p_build.add_argument("--release", action="store_true")
+    p_build.add_argument("--verbose", "-v", action="store_true", help="show cmake's and the compiler's own output instead of a progress bar")
     p_build.add_argument("--server", action="store_true",
                          help="only the dedicated server (src/server.cpp), in build-server/, with no graphics")
     p_build.set_defaults(func=cmd_build)
 
     p_run = sub.add_parser("run", help="build (if needed), then run the result")
     p_run.add_argument("--release", action="store_true")
+    p_run.add_argument("--verbose", "-v", action="store_true", help="show the build's own output instead of a progress bar")
     p_run.add_argument("--server", action="store_true",
                        help="build and run the dedicated server instead; what follows -- goes to it (--port 47001)")
     p_run.add_argument("--screenshot", metavar="FILE.png",
@@ -1123,8 +1218,38 @@ def main() -> None:
     p_erun.add_argument("project", nargs="?", default=None,
                         help="the game folder to edit (default: the project you're in; its assets/ and scenes/ are what the editor shows)")
     p_erun.set_defaults(func=cmd_editor)
+    return parser
 
-    args = parser.parse_args()
+
+def main() -> None:
+    # Output into a pipe (the Thistle Editor reads it that way) is UTF-8 on
+    # every OS. Otherwise Windows uses the locale's code page, and some of
+    # those (Japanese, for one) can't encode the "—" in these messages. And
+    # it goes out a line at a time: Python otherwise holds it back, so a
+    # "$ cmake ..." line came out after cmake's own output, not before it.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+
+    parser = build_parser()
+    argv = sys.argv[1:]
+    commands = set(parser._subparsers._group_actions[0].choices)
+    if not argv:
+        if not tui.interactive():
+            print_help()
+            return
+        argv = _menu_argv()
+        if argv is None:
+            return
+    if argv[0] in ("-h", "--help"):
+        print_help()
+        return
+    if not argv[0].startswith("-") and argv[0] not in commands:
+        close = tui.suggest(argv[0], commands)
+        print(f"thistle: unknown command '{argv[0]}'" + (f". Did you mean `{close}`?" if close else ". `thistle --help` lists the commands."),
+              file=sys.stderr)
+        sys.exit(2)
+    args = parser.parse_args(argv)
     if args.func not in (cmd_update,) and not (args.command == "editor" and getattr(args, "editor_cmd", "") == "update"):
         _tell_if_behind()
     args.func(args)

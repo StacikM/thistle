@@ -68,6 +68,16 @@ mygame/
 
 The starter `main.cpp` deliberately draws shapes, not text — text needs a `.ttf` loaded via `load_font()` first, there's no built-in font, and a starter that silently renders a blank black window because nobody dropped a font in `assets/` yet is a real bug that shipped once during this feature's own testing (screenshotted, confirmed blank, fixed). The version instead shows up in the window title bar (`"mygame v1.0.0"`), which needs no font at all.
 
+## What it looks like in a terminal
+
+In a terminal the CLI is coloured and tidier; piped (the Thistle Editor and CI read it that way), or with `NO_COLOR` set, it prints the plain text it always did. Standard library only: the colour, bar and menu code is `tools/thistle-cli/tui.py`.
+
+- **`thistle`** on its own opens a menu (arrow keys or `j`/`k` to move, Enter to choose, a number to jump, `q` to quit): inside a project, Run / Build / Pack assets / Update / Modules / Editor / Help; outside one, New project / Update / Editor / Help. Piped, it prints the help. `thistle --help` is the grouped, coloured list of commands with examples; `thistle <command> -h` is the command's own options. A mistyped command gets "Did you mean `build`?".
+- **`thistle build`, `run`, `pak`, `editor install`** show one progress line (a bar and the step it's on, from ninja's or make's own counter; a spinner where the generator gives none) and keep everything cmake printed in `build/thistle-build.log`. A failure prints the last 40 lines and where the log is. `--verbose` (`-v`) shows cmake's own output instead.
+- Symbols (`✓ ✗ ⚠`) fall back to ASCII on a terminal whose encoding can't print them. `THISTLE_PLAIN=1` turns the bar and menu off even on a terminal; `THISTLE_COLOR=1` forces colour on.
+
+**Verified:** on Linux, under a pseudo-terminal (`cli_smoketest`: the menu draws, redraws on arrow keys, quits, and Help prints the help) and by running a real condensed build of a game project on one. **Not verified:** Windows terminals (the code that switches on colour in Windows consoles and reads arrow keys there, `msvcrt`, has only been compiled and run by CI in its non-terminal paths), macOS Terminal, and unusual terminals (tmux, the VS Code terminal).
+
 ## Commands
 
 - **`thistle new <name> [--at PATH] [--template KIND]`** — scaffold a project. Default location is next to the engine (matching the existing convention every project in this repo already uses); `--at` overrides it. `--template` picks what it starts as:
